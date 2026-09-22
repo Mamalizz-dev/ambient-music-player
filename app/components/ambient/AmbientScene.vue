@@ -1,0 +1,67 @@
+<script setup lang="ts">
+import type { SmokeSceneControls } from "~/composables/useSmokeScene";
+
+defineEmits<{ ready: [controls: SmokeSceneControls] }>();
+</script>
+
+<template>
+    <!--
+        Four layers, back to front:
+          1. the artwork-tinted base (also the fallback when WebGL is absent)
+          2. the raymarched smoke, rendered opaque
+          3. one colour-glow layer whose opacity follows the music
+          4. a vignette that keeps the UI readable
+
+        There is no blur filter, no blend mode and no grain overlay here. Each
+        of those costs a full-viewport compositor pass every frame, and the
+        shader already produces its own grain.
+    -->
+    <div class="pointer-events-none fixed inset-0 overflow-hidden" aria-hidden="true">
+        <div class="absolute inset-0 bg-[rgb(var(--ambient-surface))]" />
+
+        <!-- Lazy: three.js is fetched after the page is interactive. -->
+        <ClientOnly>
+            <LazyAmbientSmokeField
+                :pillar-rotation="35"
+                :base-speed="0.5"
+                @ready="$emit('ready', $event)"
+            />
+        </ClientOnly>
+
+        <div class="ambient-glow" />
+
+        <div class="absolute inset-0 bg-[radial-gradient(125%_95%_at_50%_-5%,rgb(5_5_8/0.3)_0%,rgb(5_5_8/0.82)_100%)]" />
+        <div class="absolute inset-x-0 bottom-0 h-72 bg-gradient-to-t from-[rgb(4_4_6/0.94)] to-transparent" />
+    </div>
+</template>
+
+<style scoped>
+/*
+    Both glows live in one element as two background layers: one compositor
+    layer instead of two, and no `filter: blur()` anywhere. Only `opacity`
+    animates, which the compositor handles without repainting the gradients.
+*/
+.ambient-glow {
+    position: absolute;
+    inset: 0;
+    opacity: calc(0.26 + 0.44 * var(--ambient-energy));
+    will-change: opacity;
+    background-image:
+        radial-gradient(
+            60% 55% at 12% 6%,
+            rgb(var(--ambient-primary) / 0.5),
+            transparent 70%
+        ),
+        radial-gradient(
+            55% 50% at 92% 96%,
+            rgb(var(--ambient-secondary) / 0.42),
+            transparent 72%
+        );
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .ambient-glow {
+        opacity: 0.32;
+    }
+}
+</style>

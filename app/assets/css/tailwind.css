@@ -1,2 +1,159 @@
 @import "tailwindcss";
 @import "@nuxt/ui";
+
+/* ---------------------------------------------------------------------------
+   Design tokens
+   -------------------------------------------------------------------------*/
+@theme {
+    --font-sans: "Geist", ui-sans-serif, system-ui, -apple-system, "Segoe UI",
+        sans-serif;
+    --font-mono: "Geist Mono", ui-monospace, "SF Mono", "Menlo", monospace;
+
+    /* Near-black base the whole product sits on. */
+    --color-void: #08080a;
+    --color-void-soft: #0e0e12;
+
+    --ease-out-soft: cubic-bezier(0.22, 1, 0.36, 1);
+    --ease-in-out-soft: cubic-bezier(0.65, 0, 0.35, 1);
+}
+
+/* ---------------------------------------------------------------------------
+   Ambient palette.
+
+   These are plain RGB triplets so they can be composed with alpha
+   (`rgb(var(--ambient-primary) / 0.4)`) and tweened numerically by GSAP.
+   They are written from JS on every track change — never via Tailwind classes.
+   -------------------------------------------------------------------------*/
+:root {
+    --ambient-primary: 99 102 241;
+    --ambient-secondary: 34 211 238;
+    --ambient-accent: 168 85 247;
+    --ambient-surface: 10 10 14;
+
+    /* 0 → 1. Drives glow strength, follows playback rather than audio. */
+    --ambient-energy: 0.35;
+
+    color-scheme: dark;
+}
+
+html,
+body,
+#__nuxt {
+    height: 100%;
+}
+
+html {
+    background-color: var(--color-void);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    text-size-adjust: 100%;
+}
+
+body {
+    margin: 0;
+    background-color: var(--color-void);
+    color: rgb(255 255 255 / 0.92);
+    font-family: var(--font-sans);
+    overscroll-behavior: none;
+}
+
+/* Time codes, track numbers and durations stay optically stable. */
+.tabular {
+    font-variant-numeric: tabular-nums;
+    font-feature-settings: "tnum" 1;
+}
+
+::selection {
+    background: rgb(var(--ambient-accent) / 0.35);
+    color: #fff;
+}
+
+:where(button, a, input, [tabindex]):focus-visible {
+    outline: 2px solid rgb(var(--ambient-accent) / 0.85);
+    outline-offset: 2px;
+    border-radius: 6px;
+}
+
+/* Quiet scrollbars — the playlist scrolls inside the composition. */
+.scroll-quiet {
+    scrollbar-width: thin;
+    scrollbar-color: rgb(255 255 255 / 0.14) transparent;
+}
+.scroll-quiet::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+}
+.scroll-quiet::-webkit-scrollbar-thumb {
+    background-color: rgb(255 255 255 / 0.12);
+    border-radius: 999px;
+    border: 2px solid transparent;
+    background-clip: content-box;
+}
+.scroll-quiet::-webkit-scrollbar-thumb:hover {
+    background-color: rgb(255 255 255 / 0.22);
+}
+.scroll-quiet::-webkit-scrollbar-track {
+    background: transparent;
+}
+
+/*
+   A single restrained surface treatment, reused everywhere.
+
+   The dark base is doing the real work: legibility must not depend on
+   `backdrop-filter`, which the graphics budget below weakens or removes, and
+   which some browsers ignore entirely.
+*/
+.surface {
+    background:
+        linear-gradient(180deg, rgb(255 255 255 / 0.05), rgb(255 255 255 / 0.02)),
+        rgb(9 9 12 / 0.93);
+    backdrop-filter: blur(18px) saturate(140%);
+    -webkit-backdrop-filter: blur(18px) saturate(140%);
+}
+
+/* ---------------------------------------------------------------------------
+   Graphics budget.
+
+   The smoke scene measures what the device can actually sustain and writes
+   its verdict to `<html data-gfx>`. Everything expensive that lives in the
+   DOM — backdrop blur, the artwork bloom — reads it from here, so a weak
+   device sheds the whole page's cost, not just the canvas's.
+   -------------------------------------------------------------------------*/
+:root[data-gfx="mid"] .surface {
+    backdrop-filter: blur(12px);
+    -webkit-backdrop-filter: blur(12px);
+}
+
+:root[data-gfx="low"] .surface {
+    /* Backdrop blur re-filters everything behind it on every frame. */
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+    background: rgb(9 9 12 / 0.97);
+}
+
+:root[data-gfx="low"] .artwork-bloom {
+    display: none;
+}
+
+:root[data-gfx="mid"] .artwork-bloom {
+    filter: blur(32px);
+}
+
+.edge-fade-b {
+    mask-image: linear-gradient(to bottom, black calc(100% - 56px), transparent);
+    -webkit-mask-image: linear-gradient(
+        to bottom,
+        black calc(100% - 56px),
+        transparent
+    );
+}
+
+@media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+        animation-duration: 0.001ms !important;
+        animation-iteration-count: 1 !important;
+        transition-duration: 0.001ms !important;
+    }
+}
