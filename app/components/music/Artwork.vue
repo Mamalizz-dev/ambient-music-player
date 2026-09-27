@@ -8,11 +8,14 @@ const props = withDefaults(
         playing?: boolean;
         /** Adds the blurred ambient bloom behind the cover. */
         glow?: boolean;
+        /** The travelling neon outline, used in cinema view. */
+        ring?: boolean;
     }>(),
-    { playing: false, glow: true },
+    { playing: false, glow: true, ring: false },
 );
 
 const root = useTemplateRef<HTMLDivElement>("root");
+const breath = useTemplateRef<HTMLDivElement>("breath");
 const frame = useTemplateRef<HTMLDivElement>("frame");
 
 const prefersReducedMotion = useMediaQuery("(prefers-reduced-motion: reduce)");
@@ -79,7 +82,11 @@ onMounted(() => {
     context = gsap.context(() => {
         // Barely perceptible: it exists so a playing cover is never fully
         // static, and it stops the moment playback does.
-        breathing = gsap.to(root.value, {
+        //
+        // It runs on its own element: the component root is claimed by the
+        // page's view transition, and two tweens writing `scale` to one node
+        // strand each other's cleanup.
+        breathing = gsap.to(breath.value, {
             scale: 1.014,
             duration: 4.2,
             ease: "sine.inOut",
@@ -91,7 +98,10 @@ onMounted(() => {
     }, root.value ?? undefined);
 });
 
-watch(() => props.track?.id, () => swapTo(props.track));
+watch(
+    () => props.track?.id,
+    () => swapTo(props.track),
+);
 watch(() => props.playing, syncBreathing);
 watch(prefersReducedMotion, syncBreathing);
 
@@ -103,60 +113,153 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-    <div ref="root" class="relative aspect-square w-full will-change-transform">
-        <!-- Bloom: a blurred copy of the cover, tinted by the live palette. -->
-        <div
-            v-if="glow"
-            class="artwork-bloom pointer-events-none absolute inset-0 -z-10 translate-y-5 scale-[0.92] rounded-full opacity-70 blur-[44px] transition-opacity duration-700"
-            :style="{
-                background: shownTrack?.artworkUrl
-                    ? undefined
-                    : 'radial-gradient(circle, rgb(var(--ambient-primary) / 0.5), transparent 70%)',
-            }"
-            aria-hidden="true"
-        >
-            <img
-                v-if="shownTrack?.artworkUrl"
-                :src="shownTrack.artworkUrl"
-                alt=""
-                class="size-full rounded-full object-cover opacity-80"
-                loading="lazy"
-                decoding="async"
-            />
-        </div>
-
-        <div
-            ref="frame"
-            class="relative size-full overflow-hidden rounded-2xl ring-1 ring-white/10 shadow-[0_40px_90px_-30px_rgb(0_0_0/0.9)] will-change-transform"
-        >
-            <template v-if="shownTrack?.artworkUrl">
-                <!-- Skeleton underneath: the cover fades in on top of it. -->
-                <div
-                    v-show="!isImageLoaded"
-                    class="absolute inset-0 animate-pulse bg-white/[0.06]"
-                />
-                <img
-                    :key="shownTrack.artworkUrl"
-                    :src="shownTrack.artworkUrl"
-                    :alt="altText"
-                    class="size-full object-cover transition-opacity duration-500"
-                    :class="isImageLoaded ? 'opacity-100' : 'opacity-0'"
-                    decoding="async"
-                    @load="isImageLoaded = true"
-                    @error="isImageLoaded = true"
-                />
-            </template>
-
+    <div ref="root" class="relative aspect-square w-full">
+        <div ref="breath" class="relative size-full will-change-transform">
+            <!-- Bloom: a blurred copy of the cover, tinted by the live palette. -->
             <div
-                v-else
-                class="flex size-full items-center justify-center bg-gradient-to-br from-[rgb(var(--ambient-primary)/0.35)] to-[rgb(var(--ambient-secondary)/0.18)]"
+                v-if="glow"
+                class="artwork-bloom pointer-events-none absolute inset-0 -z-10 translate-y-5 scale-[0.92] rounded-full opacity-70 blur-[44px] transition-opacity duration-700"
+                :style="{
+                    background: shownTrack?.artworkUrl
+                        ? undefined
+                        : 'radial-gradient(circle, rgb(var(--ambient-primary) / 0.5), transparent 70%)',
+                }"
+                aria-hidden="true"
             >
-                <UIcon name="i-lucide-disc-3" class="size-1/5 text-white/25" />
+                <img
+                    v-if="shownTrack?.artworkUrl"
+                    :src="shownTrack.artworkUrl"
+                    alt=""
+                    class="size-full rounded-full object-cover opacity-80"
+                    loading="lazy"
+                    decoding="async"
+                />
             </div>
 
             <div
-                class="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/25 to-transparent"
-            />
+                ref="frame"
+                class="relative size-full overflow-hidden rounded-2xl ring-1 ring-white/10 shadow-[0_40px_90px_-30px_rgb(0_0_0/0.9)] will-change-transform"
+            >
+                <template v-if="shownTrack?.artworkUrl">
+                    <!-- Skeleton underneath: the cover fades in on top of it. -->
+                    <div
+                        v-show="!isImageLoaded"
+                        class="absolute inset-0 animate-pulse bg-white/[0.06]"
+                    />
+                    <img
+                        :key="shownTrack.artworkUrl"
+                        :src="shownTrack.artworkUrl"
+                        :alt="altText"
+                        class="size-full object-cover transition-opacity duration-500"
+                        :class="isImageLoaded ? 'opacity-100' : 'opacity-0'"
+                        decoding="async"
+                        @load="isImageLoaded = true"
+                        @error="isImageLoaded = true"
+                    />
+                </template>
+
+                <div
+                    v-else
+                    class="flex size-full items-center justify-center bg-gradient-to-br from-[rgb(var(--ambient-primary)/0.35)] to-[rgb(var(--ambient-secondary)/0.18)]"
+                >
+                    <UIcon
+                        name="i-lucide-disc-3"
+                        class="size-1/5 text-white/25"
+                    />
+                </div>
+
+                <div
+                    class="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/25 to-transparent"
+                />
+            </div>
         </div>
+
+        <!--
+            The travelling outline.
+
+            A conic gradient on a square that simply rotates, masked down to a
+            hairline band. The gradient rasterises once and only `rotate`
+            animates, so this costs the compositor a transform and nothing
+            else — no repaint, no filter, no SVG stroke animation.
+        -->
+        <template v-if="ring">
+            <div class="cover-ring cover-ring--halo" aria-hidden="true">
+                <div class="cover-ring__sweep" />
+            </div>
+            <div class="cover-ring" aria-hidden="true">
+                <div class="cover-ring__sweep" />
+            </div>
+        </template>
     </div>
 </template>
+
+<style scoped>
+.cover-ring {
+    position: absolute;
+    /* Sits just clear of the cover so it never competes with the artwork. */
+    inset: -2.5px;
+    border-radius: 18.5px;
+    padding: 1.25px; /* the visible thickness of the line */
+    overflow: hidden;
+    pointer-events: none;
+
+    /* Keep only the padding band: a border, not a filled square. */
+    -webkit-mask:
+        linear-gradient(#000 0 0) content-box,
+        linear-gradient(#000 0 0);
+    -webkit-mask-composite: xor;
+    mask:
+        linear-gradient(#000 0 0) content-box,
+        linear-gradient(#000 0 0);
+    mask-composite: exclude;
+}
+
+.cover-ring--halo {
+    inset: -6px;
+    border-radius: 22px;
+    padding: 4.5px;
+    opacity: 0.5;
+}
+
+.cover-ring__sweep {
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    width: 165%;
+    aspect-ratio: 1;
+    translate: -50% -50%;
+    /*
+       A white-hot core with the palette accent falling away on both sides,
+       so the trail stays legible over pale artwork as well as dark.
+    */
+    background: conic-gradient(
+        from 0deg,
+        transparent 0deg,
+        transparent 38deg,
+        rgb(var(--ambient-accent) / 0.65) 62deg,
+        rgb(255 255 255 / 0.98) 84deg,
+        rgb(var(--ambient-accent) / 0.65) 106deg,
+        transparent 142deg,
+        transparent 360deg
+    );
+    animation: cover-ring-sweep 5.5s linear infinite;
+    will-change: transform;
+}
+
+@keyframes cover-ring-sweep {
+    to {
+        rotate: 360deg;
+    }
+}
+
+/* The halo is the first thing to go when the device is struggling. */
+:root[data-gfx="low"] .cover-ring--halo {
+    display: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .cover-ring__sweep {
+        animation: none;
+    }
+}
+</style>

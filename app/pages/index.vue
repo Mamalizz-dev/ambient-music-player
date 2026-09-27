@@ -1,7 +1,13 @@
 <script setup lang="ts">
+import gsap from "gsap";
+import { Flip } from "gsap/Flip";
 import type { SmokeSceneControls } from "~/composables/useSmokeScene";
 
+if (import.meta.client) gsap.registerPlugin(Flip);
+
 const player = useMusicPlayer();
+const view = usePlayerView();
+const prefersReducedMotion = useMediaQuery("(prefers-reduced-motion: reduce)");
 
 /** Filled once the WebGL scene has mounted on the client. */
 const smoke = shallowRef<SmokeSceneControls | null>(null);
@@ -13,6 +19,125 @@ usePlayerShortcuts();
 const hasPlaylist = computed(
     () => Boolean(player.playlist.value) || player.isPlaylistLoading.value,
 );
+
+/* ------------------------------------------------------------------ */
+/* Cinema transition                                                   */
+/* ------------------------------------------------------------------ */
+
+let flipState: Flip.FlipState | null = null;
+
+// Captured synchronously, before Vue touches the DOM, so Flip sees the
+// layout the listener is actually looking at.
+watch(
+    () => view.isCinema.value,
+    () => {
+        if (prefersReducedMotion.value) return;
+        flipState = Flip.getState("[data-flip]");
+    },
+    { flush: "sync" },
+);
+
+watch(
+    () => view.isCinema.value,
+    async () => {
+        const state = flipState;
+        flipState = null;
+        if (!state) return;
+
+        await nextTick();
+
+        Flip.from(state, {
+            duration: 0.85,
+            ease: "power3.inOut",
+            // `scale` keeps the move on the compositor rather than animating
+            // width and height. Deliberately not `absolute`: lifting the hero
+            // out of flow leaves it stranded if anything else is mid-tween.
+            scale: true,
+        });
+    },
+);
+
+/*
+ * With the UI hidden there is no track list to stay readable over, so the
+ * scene is allowed to open up. Cinema sits between the two.
+ */
+watch(
+    [() => view.mode.value, smoke],
+    ([mode, controls]) => {
+        controls?.setExposure(
+            mode === "zen" ? 1.5 : mode === "cinema" ? 1.18 : 1,
+        );
+    },
+    { immediate: true },
+);
+
+/* ------------------------------------------------------------------ */
+/* Enter / leave                                                       */
+/* ------------------------------------------------------------------ */
+
+function fadeIn(element: Element, done: () => void): void {
+    if (prefersReducedMotion.value) return done();
+    gsap.fromTo(
+        element,
+        { opacity: 0, y: 14 },
+        {
+            opacity: 1,
+            y: 0,
+            duration: 0.55,
+            ease: "power3.out",
+            delay: 0.12,
+            clearProps: "all",
+            onComplete: done,
+        },
+    );
+}
+
+function fadeOut(element: Element, done: () => void): void {
+    if (prefersReducedMotion.value) return done();
+    gsap.to(element, {
+        opacity: 0,
+        y: 10,
+        duration: 0.3,
+        ease: "power2.in",
+        onComplete: done,
+    });
+}
+
+function slideOutPlaylist(element: Element, done: () => void): void {
+    if (prefersReducedMotion.value) return done();
+    gsap.to(element, {
+        opacity: 0,
+        x: 36,
+        duration: 0.4,
+        ease: "power2.in",
+        onComplete: done,
+    });
+}
+
+function slideInPlaylist(element: Element, done: () => void): void {
+    if (prefersReducedMotion.value) return done();
+    gsap.fromTo(
+        element,
+        { opacity: 0, x: 28 },
+        {
+            opacity: 1,
+            x: 0,
+            duration: 0.6,
+            ease: "power3.out",
+            delay: 0.25,
+            clearProps: "all",
+            onComplete: done,
+        },
+    );
+}
+
+// Zen hides the way out, so Escape has to be one.
+useEventListener("keydown", (event: KeyboardEvent) => {
+    if (event.key === "Escape" && view.isZen.value) {
+        event.preventDefault();
+        view.toggleZen();
+    }
+});
 
 onMounted(() => {
     // Only the pointer to the playlist was stored; the metadata is refetched.
@@ -44,33 +169,78 @@ useHead({
                 v-else
                 key="player"
                 class="relative z-10 mx-auto flex w-full max-w-[1600px] flex-col px-5 pt-6 pb-36 md:px-8 md:pt-8 lg:h-[100svh] lg:pb-28"
+                :class="view.isFocused.value && 'h-[100svh] overflow-hidden pb-28'"
             >
-                <header class="flex shrink-0 items-center justify-between gap-4">
-                    <p class="text-[11px] font-medium tracking-[0.28em] text-white/45 uppercase">
-                        Ambient
-                    </p>
+                <Transition :css="false" @enter="fadeIn" @leave="fadeOut">
+                    <header
+                        v-if="!view.isZen.value"
+                        class="flex shrink-0 items-center justify-between gap-4"
+                    >
+                        <p
+                            class="text-[11px] font-medium tracking-[0.28em] text-white/45 uppercase"
+                        >
+                            Ambient
+                        </p>
 
-                    <p class="hidden items-center gap-2 text-[11px] text-white/25 lg:flex">
-                        <kbd class="rounded border border-white/15 px-1.5 py-0.5 font-sans">Space</kbd>
-                        play
-                        <span class="text-white/15">·</span>
-                        <kbd class="rounded border border-white/15 px-1.5 py-0.5 font-sans">N</kbd>
-                        next
-                        <span class="text-white/15">·</span>
-                        <kbd class="rounded border border-white/15 px-1.5 py-0.5 font-sans">M</kbd>
-                        mute
-                    </p>
-                </header>
+                        <div class="flex items-center gap-4">
+                            <p
+                                v-if="!view.isCinema.value"
+                                class="hidden items-center gap-2 text-[11px] text-white/25 xl:flex"
+                            >
+                                <kbd
+                                    class="rounded border border-white/15 px-1.5 py-0.5 font-sans"
+                                    >Space</kbd
+                                >
+                                play
+                                <span class="text-white/15">·</span>
+                                <kbd
+                                    class="rounded border border-white/15 px-1.5 py-0.5 font-sans"
+                                    >N</kbd
+                                >
+                                next
+                            </p>
+
+                            <MusicViewControls />
+                        </div>
+                    </header>
+                </Transition>
 
                 <div
-                    class="mt-8 grid gap-12 md:mt-10 lg:min-h-0 lg:flex-1 lg:grid-cols-[minmax(0,21rem)_minmax(0,1fr)] lg:gap-14 xl:grid-cols-[minmax(0,24rem)_minmax(0,1fr)] xl:gap-20"
+                    class="mt-8 gap-12 md:mt-10 lg:min-h-0 lg:flex-1 lg:gap-14 xl:gap-20"
+                    :class="
+                        view.isFocused.value
+                            ? 'flex items-center justify-center'
+                            : 'grid lg:grid-cols-[minmax(0,21rem)_minmax(0,1fr)] xl:grid-cols-[minmax(0,24rem)_minmax(0,1fr)]'
+                    "
                 >
-                    <MusicNowPlaying class="lg:self-center" />
-                    <MusicPlaylist id="playlist" class="lg:min-h-0" />
+                    <Transition :css="false" @enter="fadeIn" @leave="fadeOut">
+                        <MusicNowPlaying
+                            v-if="!view.isZen.value"
+                            :centered="view.isCinema.value"
+                            :class="
+                                view.isCinema.value
+                                    ? 'w-full max-w-2xl'
+                                    : 'lg:self-center'
+                            "
+                        />
+                    </Transition>
+
+                    <Transition
+                        :css="false"
+                        @enter="slideInPlaylist"
+                        @leave="slideOutPlaylist"
+                    >
+                        <MusicPlaylist
+                            v-if="!view.isFocused.value"
+                            id="playlist"
+                            class="lg:min-h-0"
+                        />
+                    </Transition>
                 </div>
             </main>
         </Transition>
 
-        <MusicPlayerBar v-if="player.playlist.value" />
+        <MusicPlayerBar v-if="player.playlist.value && !view.isZen.value" />
+        <MusicZenPlayer v-if="player.playlist.value && view.isZen.value" />
     </div>
 </template>

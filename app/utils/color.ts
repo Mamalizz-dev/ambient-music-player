@@ -13,6 +13,9 @@ export interface Hsl {
 export const clamp01 = (value: number) =>
     value < 0 ? 0 : value > 1 ? 1 : value;
 
+/** Below this, a colour carries no usable hue — it is a shade of grey. */
+export const NEUTRAL_SATURATION = 0.06;
+
 export function rgbToHsl({ r, g, b }: Rgb): Hsl {
     const rn = r / 255;
     const gn = g / 255;
@@ -73,15 +76,6 @@ export function hueDistance(a: number, b: number): number {
     return delta > 180 ? 360 - delta : delta;
 }
 
-export function mixRgb(a: Rgb, b: Rgb, amount: number): Rgb {
-    const t = clamp01(amount);
-    return {
-        r: Math.round(a.r + (b.r - a.r) * t),
-        g: Math.round(a.g + (b.g - a.g) * t),
-        b: Math.round(a.b + (b.b - a.b) * t),
-    };
-}
-
 /** `{ r: 99, g: 102, b: 241 }` → `"99 102 241"` for `rgb(var(--x) / a)`. */
 export function toRgbTriplet({ r, g, b }: Rgb): string {
     return `${Math.round(r)} ${Math.round(g)} ${Math.round(b)}`;
@@ -96,9 +90,18 @@ export function normalizeForAmbient(
     { minSaturation = 0.45, minLightness = 0.42, maxLightness = 0.62 } = {},
 ): Rgb {
     const hsl = rgbToHsl(color);
+
+    // Never invent a hue. A colour with almost no chroma has an arbitrary
+    // one — `rgbToHsl` reports 0° for every shade of grey — so forcing
+    // saturation onto it would turn grey into red.
+    const saturation =
+        hsl.s < NEUTRAL_SATURATION
+            ? hsl.s
+            : Math.min(0.92, Math.max(hsl.s, minSaturation));
+
     return hslToRgb({
         h: hsl.h,
-        s: Math.min(0.92, Math.max(hsl.s, minSaturation)),
+        s: saturation,
         l: Math.min(maxLightness, Math.max(hsl.l, minLightness)),
     });
 }

@@ -2,7 +2,7 @@ import {
     hslToRgb,
     hueDistance,
     luminance,
-    mixRgb,
+    NEUTRAL_SATURATION,
     normalizeForAmbient,
     rgbToHsl,
     type Rgb,
@@ -31,6 +31,14 @@ export const FALLBACK_PALETTE: AmbientPalette = {
 
 const SAMPLE_SIZE = 48;
 const LOAD_TIMEOUT_MS = 6000;
+/**
+ * Below this score-weighted chroma, a cover is treated as black and white.
+ *
+ * Measured across the dominant colours rather than by requiring every one of
+ * them to be grey: JPEG chroma noise and a single coloured logo are both
+ * enough to stop a genuinely monochrome cover from ever qualifying.
+ */
+const MONOCHROME_CHROMA = 0.1;
 
 /** Palettes are pure functions of the artwork URL, so cache them forever. */
 const cache = new Map<string, AmbientPalette>();
@@ -142,17 +150,63 @@ function scoreCandidates(buckets: Bucket[]): Candidate[] {
         .sort((a, b) => b.score - a.score);
 }
 
+/** Score-weighted chroma of the dominant colours, 0 → 1. */
+function dominantChroma(pool: Candidate[]): number {
+    const total = pool.reduce((sum, candidate) => sum + candidate.score, 0);
+    if (!total) return 0;
+    return (
+        pool.reduce((sum, candidate) => sum + candidate.hsl.s * candidate.score, 0) /
+        total
+    );
+}
+
+const clampRange = (value: number, low: number, high: number) =>
+    value < low ? low : value > high ? high : value;
+
+/**
+ * A black-and-white cover gets a black-and-white room.
+ *
+ * The two ends of the gradient are given a barely-there temperature split,
+ * one cool and one warm, so the scene keeps some depth instead of reading as
+ * a flat grey wash — but no hue the artwork does not have is invented.
+ */
+function buildMonochromePalette(pool: Candidate[]): AmbientPalette {
+    const byLightness = [...pool].sort((a, b) => b.hsl.l - a.hsl.l);
+    const brightest = byLightness[0]?.hsl.l ?? 0.6;
+    const middle =
+        byLightness[Math.floor(byLightness.length / 2)]?.hsl.l ?? 0.4;
+
+    return {
+        primary: hslToRgb({
+            h: 212,
+            s: NEUTRAL_SATURATION,
+            l: clampRange(brightest, 0.58, 0.76),
+        }),
+        secondary: hslToRgb({
+            h: 30,
+            s: NEUTRAL_SATURATION * 0.8,
+            l: clampRange(middle, 0.32, 0.5),
+        }),
+        // Bright enough to still read as the active state in the track list.
+        accent: hslToRgb({ h: 210, s: 0.04, l: 0.92 }),
+        surface: hslToRgb({
+            h: 214,
+            s: 0.05,
+            l: 0.045 + clampRange(brightest, 0, 1) * 0.025,
+        }),
+        source: "artwork",
+    };
+}
+
 function buildPalette(candidates: Candidate[]): AmbientPalette {
     const primaryCandidate = candidates[0];
     if (!primaryCandidate) return FALLBACK_PALETTE;
 
     const pool = candidates.slice(0, 12);
-    const isGrayscale = pool.every((candidate) => candidate.hsl.s < 0.08);
 
-    // A greyscale cover keeps its brightness but borrows the house hue,
-    // otherwise the scene would drain to a flat wash.
-    const tint = (color: Rgb, reference: Rgb) =>
-        isGrayscale ? mixRgb(color, reference, 0.78) : color;
+    if (dominantChroma(pool) < MONOCHROME_CHROMA) {
+        return buildMonochromePalette(pool);
+    }
 
     // Secondary: the most prominent colour that is genuinely a different hue.
     const secondaryCandidate =
@@ -171,12 +225,8 @@ function buildPalette(candidates: Candidate[]): AmbientPalette {
         (a, b) => b.hsl.s * (0.6 + b.score / primaryCandidate.score) - a.hsl.s,
     )[0]!;
 
-    const primary = normalizeForAmbient(
-        tint(primaryCandidate.color, FALLBACK_PALETTE.primary),
-    );
-    let secondary = normalizeForAmbient(
-        tint(secondaryCandidate.color, FALLBACK_PALETTE.secondary),
-    );
+    const primary = normalizeForAmbient(primaryCandidate.color);
+    let secondary = normalizeForAmbient(secondaryCandidate.color);
 
     // If the two ended up on the same hue, rotate the second one so the
     // gradient still has somewhere to travel.
@@ -185,10 +235,11 @@ function buildPalette(candidates: Candidate[]): AmbientPalette {
         secondary = hslToRgb({ ...hsl, h: hsl.h + 42 });
     }
 
-    const accent = normalizeForAmbient(
-        tint(accentCandidate.color, FALLBACK_PALETTE.accent),
-        { minSaturation: 0.6, minLightness: 0.56, maxLightness: 0.72 },
-    );
+    const accent = normalizeForAmbient(accentCandidate.color, {
+        minSaturation: 0.6,
+        minLightness: 0.56,
+        maxLightness: 0.72,
+    });
 
     // Surface is the cover's mood pushed almost to black — it tints the page
     // without ever competing with the UI.

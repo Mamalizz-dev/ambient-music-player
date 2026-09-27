@@ -33,8 +33,32 @@ import { toRgbTriplet, type Rgb } from "~/utils/color";
 const ENERGY_INTERVAL_MS = 50;
 /** Only touch the DOM when the value moved enough to see. */
 const ENERGY_WRITE_EPSILON = 0.012;
-/** Above this, a rise in loudness counts as a hit worth punctuating. */
-const TRANSIENT_THRESHOLD = 0.055;
+/**
+ * Above this, a rise in loudness counts as a hit worth punctuating.
+ *
+ * Tuned against real SoundCloud envelopes rather than by eye: at 0.035 with
+ * no refractory this fired about six times a second, which the scene read as
+ * continuous agitation instead of as beats. These values land around one
+ * accent per second on music, and noticeably fewer on speech.
+ */
+const TRANSIENT_THRESHOLD = 0.07;
+/** Ticks to wait after an accent. 3 * 50ms — no two hits inside 150ms. */
+const ONSET_REFRACTORY_TICKS = 3;
+
+/**
+ * Envelope follower, asymmetric on purpose: it snaps up on an attack and
+ * eases back down, which is what makes a hit land on the beat instead of
+ * smearing across it.
+ */
+const ATTACK = 0.55;
+const RELEASE = 0.12;
+/** The slow term. Drives brightness and shape, so it must never be spiky. */
+const SUSTAIN_SMOOTHING = 0.07;
+/**
+ * Read slightly ahead of the playhead. Both followers lag by roughly their
+ * own time constant, and this puts the response back on the beat.
+ */
+const LOOKAHEAD_MS = 120;
 
 interface TweenChannels {
     pr: number;
@@ -142,9 +166,10 @@ export function useAmbientEnvironment(smoke: Ref<SmokeSceneControls | null>) {
     let envelopeToken = 0;
 
     /** Fast and slow followers; their gap is the onset detector. */
-    let fast = 0.3;
-    let slow = 0.3;
+    let follower = 0.3;
+    let sustain = 0.3;
     let lastWritten = -1;
+    let onsetCooldown = 0;
 
     function writeEnergy(value: number): void {
         if (Math.abs(value - lastWritten) < ENERGY_WRITE_EPSILON) return;
@@ -160,32 +185,40 @@ export function useAmbientEnvironment(smoke: Ref<SmokeSceneControls | null>) {
     function tickEnergy(): void {
         const controls = smoke.value;
         const duration = player.durationMs.value;
+        const live = Boolean(envelope) && player.isPlaying.value && duration > 0;
 
         let level: number;
 
-        if (envelope && player.isPlaying.value && duration > 0) {
+        if (live) {
             // Real data: the provider's own amplitude envelope, read at the
             // playhead. `getPositionMs()` is the non-reactive playhead, so
             // this never triggers a render.
-            level = sampleEnvelope(envelope, player.getPositionMs() / duration);
+            const at = (player.getPositionMs() + LOOKAHEAD_MS) / duration;
+            level = sampleEnvelope(envelope!, at);
         } else {
             level = idleEnergy();
         }
 
-        fast += (level - fast) * 0.34;
-        slow += (level - slow) * 0.05;
+        follower += (level - follower) * (level > follower ? ATTACK : RELEASE);
+        sustain += (follower - sustain) * SUSTAIN_SMOOTHING;
 
-        const transient = fast - slow;
-        if (
-            transient > TRANSIENT_THRESHOLD &&
-            envelope &&
-            player.isPlaying.value
-        ) {
-            controls?.pulse(Math.min(1.4, transient * 7));
+        // Two separate outputs: the gap between the followers is an onset,
+        // which becomes movement, while the slow term becomes brightness.
+        const onset = follower - sustain;
+
+        if (onsetCooldown > 0) {
+            onsetCooldown--;
+        } else if (live && onset > TRANSIENT_THRESHOLD) {
+            onsetCooldown = ONSET_REFRACTORY_TICKS;
+            controls?.pulse(Math.min(1.2, onset * 6));
         }
 
-        controls?.setEnergy(fast);
-        writeEnergy(fast);
+        // Slight gamma keeps quiet detail readable without letting a loud
+        // master sit pinned at the top of the range.
+        const shaped = sustain <= 0 ? 0 : Math.pow(sustain, 1.15);
+
+        controls?.setEnergy(shaped);
+        writeEnergy(shaped);
     }
 
     const energyLoop = useIntervalFn(tickEnergy, ENERGY_INTERVAL_MS, {
@@ -246,10 +279,11 @@ export function useAmbientEnvironment(smoke: Ref<SmokeSceneControls | null>) {
             else {
                 energyLoop.pause();
                 // Settle to the paused level rather than freezing mid-swell.
-                fast = idleEnergy();
-                slow = fast;
-                smoke.value?.setEnergy(fast);
-                writeEnergy(fast);
+                follower = idleEnergy();
+                sustain = follower;
+                onsetCooldown = 0;
+                smoke.value?.setEnergy(follower);
+                writeEnergy(follower);
             }
         },
         { immediate: true },
@@ -261,9 +295,10 @@ export function useAmbientEnvironment(smoke: Ref<SmokeSceneControls | null>) {
     watch(
         () => player.trackChangeTick.value,
         () => {
-            fast = idleEnergy();
-            slow = fast;
-            smoke.value?.pulse(1.2);
+            follower = idleEnergy();
+            sustain = follower;
+            onsetCooldown = 0;
+            smoke.value?.pulse(1);
         },
     );
 
@@ -272,7 +307,7 @@ export function useAmbientEnvironment(smoke: Ref<SmokeSceneControls | null>) {
         if (!controls) return;
         controls.setColors(palette.value.primary, palette.value.secondary);
         controls.setPlaying(player.isPlaying.value);
-        controls.setEnergy(fast);
+        controls.setEnergy(sustain);
     });
 
     onBeforeUnmount(() => {

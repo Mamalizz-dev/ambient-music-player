@@ -64,14 +64,18 @@ async function load(url: string): Promise<TrackEnvelope | null> {
         }
 
         const sorted = Float32Array.from(normalized).sort();
-        const floor = percentile(sorted, 0.12);
-        const ceiling = percentile(sorted, 0.94);
+        const floor = percentile(sorted, 0.05);
+        const ceiling = percentile(sorted, 0.97);
+
+        // A heavily compressed master has a narrow envelope. Stretching that
+        // to the full range would make an already-loud track read as loud
+        // *everywhere*, so the range has a floor on how far it may open up.
+        const MIN_RANGE = 0.14;
 
         return {
             samples: normalized,
             floor,
-            // Guard against a flat envelope collapsing the range.
-            ceiling: ceiling - floor < 0.05 ? floor + 0.05 : ceiling,
+            ceiling: ceiling - floor < MIN_RANGE ? floor + MIN_RANGE : ceiling,
         };
     } catch {
         // Offline, CORS refused, or malformed — the caller falls back.

@@ -34,6 +34,12 @@ export interface SmokeSceneControls {
     setPlaying(playing: boolean): void;
     /** 0 → 1 sustained loudness. Drives speed, brightness and shape. */
     setEnergy(energy: number): void;
+    /**
+     * Multiplies brightness. The scene is normally held down so a track list
+     * stays readable over it; with the UI hidden there is nothing to protect
+     * and it can open up.
+     */
+    setExposure(multiplier: number): void;
     /** A transient hit. Kicks the springs so they overshoot and settle. */
     pulse(strength?: number): void;
 }
@@ -81,6 +87,8 @@ const SHAPE_DAMPING = 0.82;
 const COLOR_LERP = 0.022;
 /** Speed multiplier while paused: the scene keeps breathing, barely. */
 const PAUSED_SPEED_FACTOR = 0.16;
+/** Hard ceiling on the transient term so onsets cannot stack into a flash. */
+const BEAT_CEILING = 0.75;
 
 /* Adaptive controller thresholds. */
 const WARMUP_FRAMES = 24;
@@ -172,6 +180,7 @@ export function useSmokeScene(
     let beatVelocity = 0;
 
     let energy = 0.3;
+    let exposure = 1;
     let playing = false;
 
     /* Adaptive controller state. */
@@ -195,41 +204,46 @@ export function useSmokeScene(
         speedTarget =
             baseSpeed * scale * (playing ? 0.7 + energy * 0.95 : PAUSED_SPEED_FACTOR);
 
-        // Kept well below 1. The scene has to stay legible behind a track
-        // list at peak loudness, and dimming here is free — a scrim layer
-        // over the top would cost a full-viewport composite every frame.
-        intensityTarget = playing ? 0.36 + energy * 0.4 : 0.38;
+        // Brightness is deliberately on a short leash. It has to stay legible
+        // behind a track list at peak loudness, and a wide range here is what
+        // made loud passages read as lightning rather than as atmosphere.
+        intensityTarget = (playing ? 0.3 + energy * 0.26 : 0.34) * exposure;
 
-        // Shape. Louder passages churn harder and the column swells; a hit
-        // momentarily pinches it inwards, which reads as a pulse.
-        turbulenceTarget = scale * (0.82 + energy * 0.55);
-        widthTarget = 2.85 + energy * 0.9;
+        // Shape carries the dynamics instead. Louder passages churn harder
+        // and the column swells; hits pinch it inwards.
+        turbulenceTarget = scale * (0.8 + energy * 0.7);
+        widthTarget = 2.8 + energy * 1.0;
     }
 
     function step(): void {
-        // Damped springs, integrated in the render loop rather than driven by
-        // any reactive value. Overshoot is what makes it feel physical.
-        speedVelocity += (speedTarget + beat * 0.55 - speed) * SPEED_SPRING;
-        speedVelocity *= SPEED_DAMPING;
-        speed += speedVelocity;
-
-        intensityVelocity += (intensityTarget + beat * 0.35 - intensity) * INTENSITY_SPRING;
-        intensityVelocity *= INTENSITY_DAMPING;
-        intensity += intensityVelocity;
-
-        turbulenceVelocity += (turbulenceTarget + beat * 0.7 - turbulence) * SHAPE_SPRING;
-        turbulenceVelocity *= SHAPE_DAMPING;
-        turbulence += turbulenceVelocity;
-
-        widthVelocity += (widthTarget - beat * 0.6 - width) * SHAPE_SPRING;
-        widthVelocity *= SHAPE_DAMPING;
-        width += widthVelocity;
-
-        // The beat itself is a spring with a short leash.
+        // The beat is integrated first and hard-clamped. Without the clamp,
+        // a run of close onsets stacks velocity and the scene flashes.
         beat += beatVelocity;
         beatVelocity *= 0.8;
         beat *= 0.9;
+        if (beat > BEAT_CEILING) beat = BEAT_CEILING;
         if (beat < 0.0005) beat = 0;
+
+        // Damped springs, integrated in the render loop rather than driven by
+        // any reactive value. Overshoot is what makes it feel physical.
+        //
+        // Note where the beat goes: almost entirely into motion and shape,
+        // barely into brightness. A hit should move the smoke, not light it.
+        speedVelocity += (speedTarget + beat * 0.9 - speed) * SPEED_SPRING;
+        speedVelocity *= SPEED_DAMPING;
+        speed += speedVelocity;
+
+        intensityVelocity += (intensityTarget + beat * 0.06 - intensity) * INTENSITY_SPRING;
+        intensityVelocity *= INTENSITY_DAMPING;
+        intensity += intensityVelocity;
+
+        turbulenceVelocity += (turbulenceTarget + beat * 1.1 - turbulence) * SHAPE_SPRING;
+        turbulenceVelocity *= SHAPE_DAMPING;
+        turbulence += turbulenceVelocity;
+
+        widthVelocity += (widthTarget - beat * 0.9 - width) * SHAPE_SPRING;
+        widthVelocity *= SHAPE_DAMPING;
+        width += widthVelocity;
 
         topColor.lerp(targetTop, COLOR_LERP);
         bottomColor.lerp(targetBottom, COLOR_LERP);
@@ -682,11 +696,17 @@ export function useSmokeScene(
             refreshTargets();
         },
 
+        setExposure(multiplier) {
+            exposure = multiplier < 0.5 ? 0.5 : multiplier > 2 ? 2 : multiplier;
+            refreshTargets();
+        },
+
         pulse(strength = 1) {
             if (prefersReducedMotion.value) return;
             // Injected straight into the springs' velocity, so they overshoot
             // and settle instead of cutting to a new value.
-            beatVelocity += 0.22 * strength;
+            beatVelocity += 0.16 * strength;
+            if (beatVelocity > 0.4) beatVelocity = 0.4;
         },
     };
 }

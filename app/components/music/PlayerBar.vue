@@ -22,16 +22,71 @@ function scrollToPlaylist(): void {
 
 <template>
     <footer
-        class="surface fixed inset-x-0 bottom-0 z-30 border-t border-white/8"
+        class="fixed inset-x-0 bottom-0 z-30"
         aria-label="Playback controls"
     >
-        <div class="mx-auto w-full max-w-[1600px] px-3 pb-[max(0.5rem,env(safe-area-inset-bottom))] pt-2 md:px-6 lg:py-3">
-            <!-- Compact: progress sits above a single row. -->
-            <div v-if="!isDesktop">
-                <MusicProgress />
-                <div class="mt-1 flex items-center gap-3">
-                    <div class="flex min-w-0 flex-1 items-center gap-3">
-                        <div class="size-10 shrink-0 overflow-hidden rounded-md bg-white/[0.06]">
+        <!--
+            Content scrolls underneath the glass on small screens, so it is
+            faded out first. This is what lets the bar stay genuinely
+            translucent instead of being an opaque panel.
+        -->
+        <div
+            class="pointer-events-none h-14 bg-gradient-to-t from-[rgb(6_6_9/0.9)] to-transparent"
+            aria-hidden="true"
+        />
+
+        <div class="glass glass-bar">
+            <div
+                class="mx-auto w-full max-w-[1600px] px-3 pb-[max(0.5rem,env(safe-area-inset-bottom))] pt-2 md:px-6 lg:py-3"
+            >
+                <!-- Compact: progress sits above a single row. -->
+                <div v-if="!isDesktop">
+                    <MusicProgress />
+                    <div class="mt-1 flex items-center gap-3">
+                        <div class="flex min-w-0 flex-1 items-center gap-3">
+                            <div
+                                class="size-10 shrink-0 overflow-hidden rounded-md bg-white/[0.06]"
+                            >
+                                <img
+                                    v-if="track?.artworkUrl"
+                                    :src="track.artworkUrl"
+                                    alt=""
+                                    class="size-full object-cover"
+                                    decoding="async"
+                                />
+                            </div>
+                            <div class="min-w-0">
+                                <p
+                                    class="truncate text-[13px] font-medium text-white"
+                                >
+                                    {{ track?.title ?? "—" }}
+                                </p>
+                                <p class="truncate text-[12px] text-white/45">
+                                    {{ track?.artist ?? "" }}
+                                </p>
+                            </div>
+                        </div>
+
+                        <MusicControls compact />
+
+                        <UiIconButton
+                            icon="i-lucide-list-music"
+                            label="Jump to the playlist"
+                            size="sm"
+                            @click="scrollToPlaylist"
+                        />
+                    </div>
+                </div>
+
+                <!-- Desktop: info · transport · output -->
+                <div
+                    v-else
+                    class="grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-6"
+                >
+                    <div class="flex min-w-0 items-center gap-3">
+                        <div
+                            class="size-12 shrink-0 overflow-hidden rounded-lg bg-white/[0.06] ring-1 ring-white/10"
+                        >
                             <img
                                 v-if="track?.artworkUrl"
                                 :src="track.artworkUrl"
@@ -39,71 +94,54 @@ function scrollToPlaylist(): void {
                                 class="size-full object-cover"
                                 decoding="async"
                             />
+                            <div
+                                v-else
+                                class="flex size-full items-center justify-center"
+                            >
+                                <UIcon
+                                    name="i-lucide-music"
+                                    class="size-4 text-white/25"
+                                />
+                            </div>
                         </div>
+
                         <div class="min-w-0">
-                            <p class="truncate text-[13px] font-medium text-white">
-                                {{ track?.title ?? "—" }}
+                            <p
+                                class="truncate text-[13.5px] font-medium text-white"
+                            >
+                                {{ track?.title ?? "Nothing cued" }}
                             </p>
-                            <p class="truncate text-[12px] text-white/45">
-                                {{ track?.artist ?? "" }}
+                            <p class="truncate text-[12.5px] text-white/45">
+                                {{
+                                    track?.artist ?? "Load a playlist to begin"
+                                }}
                             </p>
                         </div>
                     </div>
 
-                    <MusicControls compact />
-
-                    <UiIconButton
-                        icon="i-lucide-list-music"
-                        label="Jump to the playlist"
-                        size="sm"
-                        @click="scrollToPlaylist"
-                    />
-                </div>
-            </div>
-
-            <!-- Desktop: info · transport · output -->
-            <div v-else class="grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-6">
-                <div class="flex min-w-0 items-center gap-3">
-                    <div class="size-12 shrink-0 overflow-hidden rounded-lg bg-white/[0.06] ring-1 ring-white/10">
-                        <img
-                            v-if="track?.artworkUrl"
-                            :src="track.artworkUrl"
-                            alt=""
-                            class="size-full object-cover"
-                            decoding="async"
-                        />
-                        <div v-else class="flex size-full items-center justify-center">
-                            <UIcon name="i-lucide-music" class="size-4 text-white/25" />
-                        </div>
-                    </div>
-
-                    <div class="min-w-0">
-                        <p class="truncate text-[13.5px] font-medium text-white">
-                            {{ track?.title ?? "Nothing cued" }}
-                        </p>
-                        <p class="truncate text-[12.5px] text-white/45">
-                            {{ track?.artist ?? "Load a playlist to begin" }}
-                        </p>
-                    </div>
-                </div>
-
-                <div class="flex w-[min(38rem,42vw)] flex-col items-center gap-1.5">
-                    <MusicControls />
-                    <MusicProgress />
-                </div>
-
-                <div class="flex items-center justify-end gap-2">
-                    <a
-                        v-if="track?.externalUrl"
-                        :href="track.externalUrl"
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        class="inline-flex size-8 items-center justify-center rounded-lg text-white/45 transition-colors hover:bg-white/8 hover:text-white"
-                        :aria-label="`Open this track on ${track.provider === 'spotify' ? 'Spotify' : 'SoundCloud'}`"
+                    <div
+                        class="flex w-[min(38rem,42vw)] flex-col items-center gap-1.5"
                     >
-                        <UIcon name="i-lucide-external-link" class="size-4" />
-                    </a>
-                    <MusicVolume />
+                        <MusicControls />
+                        <MusicProgress />
+                    </div>
+
+                    <div class="flex items-center justify-end gap-2">
+                        <a
+                            v-if="track?.externalUrl"
+                            :href="track.externalUrl"
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            class="inline-flex size-8 items-center justify-center rounded-lg text-white/45 transition-colors hover:bg-white/8 hover:text-white"
+                            :aria-label="`Open this track on ${track.provider === 'spotify' ? 'Spotify' : 'SoundCloud'}`"
+                        >
+                            <UIcon
+                                name="i-lucide-external-link"
+                                class="size-4"
+                            />
+                        </a>
+                        <MusicVolume />
+                    </div>
                 </div>
             </div>
         </div>

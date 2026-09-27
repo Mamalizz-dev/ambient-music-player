@@ -2,6 +2,8 @@
 import type { SmokeSceneControls } from "~/composables/useSmokeScene";
 
 defineEmits<{ ready: [controls: SmokeSceneControls] }>();
+
+const view = usePlayerView();
 </script>
 
 <template>
@@ -30,8 +32,15 @@ defineEmits<{ ready: [controls: SmokeSceneControls] }>();
 
         <div class="ambient-glow" />
 
-        <div class="absolute inset-0 bg-[radial-gradient(125%_95%_at_50%_-5%,rgb(5_5_8/0.3)_0%,rgb(5_5_8/0.82)_100%)]" />
-        <div class="absolute inset-x-0 bottom-0 h-72 bg-gradient-to-t from-[rgb(4_4_6/0.94)] to-transparent" />
+        <!-- The vignette exists to protect the UI, so it lifts when the UI does. -->
+        <div
+            class="scene-veil absolute inset-0 bg-[radial-gradient(125%_95%_at_50%_-5%,rgb(5_5_8/0.3)_0%,rgb(5_5_8/0.82)_100%)]"
+            :class="view.isZen.value && 'scene-veil--lifted'"
+        />
+        <div
+            class="scene-veil absolute inset-x-0 bottom-0 h-72 bg-gradient-to-t from-[rgb(4_4_6/0.94)] to-transparent"
+            :class="view.isZen.value && 'scene-veil--lifted'"
+        />
     </div>
 </template>
 
@@ -44,7 +53,7 @@ defineEmits<{ ready: [controls: SmokeSceneControls] }>();
 .ambient-glow {
     position: absolute;
     inset: 0;
-    opacity: calc(0.26 + 0.44 * var(--ambient-energy));
+    opacity: calc(0.22 + 0.3 * var(--ambient-energy));
     will-change: opacity;
     background-image:
         radial-gradient(
@@ -57,6 +66,15 @@ defineEmits<{ ready: [controls: SmokeSceneControls] }>();
             rgb(var(--ambient-secondary) / 0.42),
             transparent 72%
         );
+}
+
+.scene-veil {
+    transition: opacity 900ms var(--ease-out-soft);
+    will-change: opacity;
+}
+
+.scene-veil--lifted {
+    opacity: 0.3;
 }
 
 @media (prefers-reduced-motion: reduce) {
