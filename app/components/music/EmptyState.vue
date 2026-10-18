@@ -4,6 +4,36 @@ import gsap from "gsap";
 const root = useTemplateRef<HTMLDivElement>("root");
 const prefersReducedMotion = useMediaQuery("(prefers-reduced-motion: reduce)");
 
+const player = useMusicPlayer();
+const spotify = useSpotifyAccount();
+
+/**
+ * Saying "Spotify needs a sign-in" and offering nothing to press leaves the
+ * listener stuck with a requirement and no way to meet it. This is the first
+ * screen, so the way to meet it belongs here — not only behind an icon.
+ */
+const connection = computed(() => {
+    if (!spotify.isConfigured.value) {
+        return {
+            tone: "muted" as const,
+            note: "Spotify isn't configured for this app, so only SoundCloud links will load.",
+        };
+    }
+    if (spotify.blockedReason.value) {
+        return { tone: "warning" as const, note: spotify.blockedReason.value };
+    }
+    if (spotify.isConnected.value) {
+        return {
+            tone: "muted" as const,
+            note: "Spotify connected. SoundCloud needs no sign-in.",
+        };
+    }
+    return {
+        tone: "action" as const,
+        note: "Spotify won't play anything until you do. SoundCloud works right away.",
+    };
+});
+
 let context: gsap.Context | null = null;
 
 onMounted(() => {
@@ -32,6 +62,15 @@ onBeforeUnmount(() => {
         ref="root"
         class="relative z-10 flex min-h-[100svh] w-full items-center justify-center px-5 py-20"
     >
+        <!--
+            The scene is the whole experience before a playlist exists, so
+            the background picker has to be reachable from here too.
+        -->
+        <div class="absolute top-6 right-5 flex items-center gap-1 md:top-8 md:right-8">
+            <MusicAccountControls />
+            <MusicSceneControls />
+        </div>
+
         <div class="w-full max-w-[38rem] text-center">
             <p
                 data-enter
@@ -59,9 +98,59 @@ onBeforeUnmount(() => {
                 <MusicSourceForm autofocus />
             </div>
 
+            <!--
+                Held back until storage has been read, so an already-connected
+                listener never sees "Connect Spotify" flash past.
+            -->
+            <Transition
+                enter-active-class="transition duration-500 ease-[var(--ease-out-soft)]"
+                enter-from-class="opacity-0 translate-y-1"
+            >
+                <div
+                    v-if="spotify.isReady.value"
+                    class="mt-9 flex flex-col items-center gap-2.5"
+                >
+                    <button
+                        v-if="connection.tone === 'action'"
+                        type="button"
+                        :disabled="spotify.isConnecting.value"
+                        class="surface inline-flex items-center gap-2.5 rounded-xl border border-white/10 px-4 py-2.5 text-[13.5px] font-medium text-white transition-[border-color,background-color,transform] duration-200 hover:border-white/25 hover:bg-white/[0.06] active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-50"
+                        @click="player.connectProvider('spotify')"
+                    >
+                        <UIcon
+                            :name="
+                                spotify.isConnecting.value
+                                    ? 'i-lucide-loader-circle'
+                                    : 'i-lucide-user-round'
+                            "
+                            :class="[
+                                'size-4',
+                                spotify.isConnecting.value && 'animate-spin',
+                            ]"
+                        />
+                        {{
+                            spotify.isConnecting.value
+                                ? "Opening Spotify…"
+                                : "Connect Spotify"
+                        }}
+                    </button>
+
+                    <p
+                        class="max-w-[22rem] text-[12.5px] leading-relaxed text-balance"
+                        :class="
+                            connection.tone === 'warning'
+                                ? 'text-amber-200/70'
+                                : 'text-white/30'
+                        "
+                    >
+                        {{ connection.note }}
+                    </p>
+                </div>
+            </Transition>
+
             <p
                 data-enter
-                class="mt-10 flex items-center justify-center gap-2.5 text-[11px] font-medium tracking-[0.14em] text-white/25 uppercase"
+                class="mt-9 flex items-center justify-center gap-2.5 text-[11px] font-medium tracking-[0.14em] text-white/25 uppercase"
             >
                 <span>Spotify</span>
                 <span class="size-0.5 rounded-full bg-white/25" />

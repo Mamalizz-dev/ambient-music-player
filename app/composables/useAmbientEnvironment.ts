@@ -1,5 +1,5 @@
 import gsap from "gsap";
-import type { SmokeSceneControls } from "~/composables/useSmokeScene";
+import type { AmbientSceneControls } from "~/composables/useAmbientField";
 import {
     FALLBACK_PALETTE,
     getArtworkPalette,
@@ -92,7 +92,7 @@ function channelsFrom(palette: AmbientPalette): TweenChannels {
     };
 }
 
-export function useAmbientEnvironment(smoke: Ref<SmokeSceneControls | null>) {
+export function useAmbientEnvironment(smoke: Ref<AmbientSceneControls | null>) {
     /** The palette currently on screen — used for artwork glow and accents. */
     const palette = shallowRef<AmbientPalette>(FALLBACK_PALETTE);
     /** True when the current track exposes a real amplitude envelope. */

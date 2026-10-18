@@ -33,6 +33,18 @@ export default defineNuxtConfig({
 
     colorMode: { preference: "dark", fallback: "dark" },
 
+    /*
+     * Spotify refuses `localhost` as an OAuth redirect target and requires the
+     * explicit loopback IP, so the dev server has to answer on that exact
+     * origin. Nuxt otherwise binds IPv6 loopback, leaving `http://127.0.0.1`
+     * — the URI you register with Spotify — unreachable.
+     *
+     * `localhost` and `127.0.0.1` are different origins and the dev server
+     * only serves one, so this deliberately picks the one Spotify accepts.
+     * Use the URL Nuxt prints, not `localhost`.
+     */
+    devServer: { host: "127.0.0.1" },
+
     // Self-hosted by @nuxt/fonts (bundled with Nuxt UI) — no third-party
     // stylesheet, no layout shift from a late-arriving webfont.
     fonts: {

@@ -1,9 +1,53 @@
 <script setup lang="ts">
-import type { SmokeSceneControls } from "~/composables/useSmokeScene";
+import gsap from "gsap";
+import type { AmbientSceneControls } from "~/composables/useAmbientField";
+import { deviceGfxBaseline, publishGfxClass } from "~/utils/ambient/device";
+import { isWebglScene } from "~/utils/ambient/scenes";
+import type { WebglSceneId } from "~/utils/ambient/shaders";
 
-defineEmits<{ ready: [controls: SmokeSceneControls] }>();
+defineEmits<{ ready: [controls: AmbientSceneControls] }>();
 
 const view = usePlayerView();
+const { sceneId } = useScenePreference();
+const prefersReducedMotion = useMediaQuery("(prefers-reduced-motion: reduce)");
+
+/** The two shader scenes share one component, and one GL context. */
+const usesWebgl = computed(() => isWebglScene(sceneId.value));
+const webglVariant = computed<WebglSceneId>(() =>
+    isWebglScene(sceneId.value) ? sceneId.value : "smoke",
+);
+
+// The budget has to exist before any scene does: a listener whose saved
+// scene is the DOM one would otherwise never get the weak-device CSS.
+onMounted(() => publishGfxClass(deviceGfxBaseline()));
+
+function fadeSceneIn(element: Element, done: () => void): void {
+    if (prefersReducedMotion.value) return done();
+    gsap.fromTo(
+        element,
+        { opacity: 0 },
+        {
+            opacity: 1,
+            duration: 0.5,
+            ease: "power2.out",
+            // Hand opacity back to the stylesheet. The typographic scene
+            // derives its own from the music, and a leftover inline value
+            // would pin it at full brightness forever.
+            clearProps: "opacity",
+            onComplete: done,
+        },
+    );
+}
+
+function fadeSceneOut(element: Element, done: () => void): void {
+    if (prefersReducedMotion.value) return done();
+    gsap.to(element, {
+        opacity: 0,
+        duration: 0.3,
+        ease: "power2.in",
+        onComplete: done,
+    });
+}
 </script>
 
 <template>
@@ -21,13 +65,34 @@ const view = usePlayerView();
     <div class="pointer-events-none fixed inset-0 overflow-hidden" aria-hidden="true">
         <div class="absolute inset-0 bg-[rgb(var(--ambient-surface))]" />
 
-        <!-- Lazy: three.js is fetched after the page is interactive. -->
+        <!--
+            Lazy: three.js is fetched after the page is interactive.
+
+            The key is the *kind* of scene, not its id, so switching between
+            the two shader scenes never remounts the renderer — that swap is
+            a material rebuild inside the field, with its own dissolve.
+        -->
         <ClientOnly>
-            <LazyAmbientSmokeField
-                :pillar-rotation="35"
-                :base-speed="0.5"
-                @ready="$emit('ready', $event)"
-            />
+            <Transition
+                mode="out-in"
+                :css="false"
+                @enter="fadeSceneIn"
+                @leave="fadeSceneOut"
+            >
+                <LazyAmbientWebglField
+                    v-if="usesWebgl"
+                    key="webgl"
+                    :variant="webglVariant"
+                    :pillar-rotation="35"
+                    :base-speed="0.5"
+                    @ready="$emit('ready', $event)"
+                />
+                <LazyAmbientTypeField
+                    v-else
+                    key="type"
+                    @ready="$emit('ready', $event)"
+                />
+            </Transition>
         </ClientOnly>
 
         <div class="ambient-glow" />

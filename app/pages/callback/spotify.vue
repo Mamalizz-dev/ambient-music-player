@@ -3,12 +3,14 @@ import { completeSpotifyAuthorization, configureSpotifyAuth } from "~/utils/musi
 
 /**
  * Spotify redirects back here after the listener approves access. The page
- * exchanges the code for tokens and then gets out of the way.
+ * exchanges the code for tokens and then gets out of the way — the playlist
+ * they were opening is picked back up by the page they return to.
  */
 defineOptions({ name: "SpotifyCallback" });
 
 const router = useRouter();
 const config = useRuntimeConfig();
+const player = useMusicPlayer();
 
 const error = ref<string | null>(null);
 
@@ -25,6 +27,12 @@ onMounted(async () => {
     await router.replace(result.returnTo || "/");
 });
 
+/** Nothing was stored, so there is nothing to resume — just start over. */
+async function retry(): Promise<void> {
+    error.value = null;
+    await player.connectProvider("spotify");
+}
+
 useHead({ title: "Connecting Spotify…" });
 </script>
 
@@ -37,12 +45,22 @@ useHead({ title: "Connecting Spotify…" });
                     Spotify wasn't connected
                 </h1>
                 <p class="mt-2 text-[14px] leading-relaxed text-white/50">{{ error }}</p>
-                <NuxtLink
-                    to="/"
-                    class="mt-6 inline-flex rounded-xl bg-white px-4 py-2.5 text-[14px] font-medium text-black transition-colors hover:bg-white/90"
-                >
-                    Back to the player
-                </NuxtLink>
+
+                <div class="mt-6 flex items-center justify-center gap-2.5">
+                    <button
+                        type="button"
+                        class="inline-flex rounded-xl bg-white px-4 py-2.5 text-[14px] font-medium text-black transition-colors hover:bg-white/90"
+                        @click="retry()"
+                    >
+                        Try again
+                    </button>
+                    <NuxtLink
+                        to="/"
+                        class="inline-flex rounded-xl bg-white/10 px-4 py-2.5 text-[14px] font-medium text-white transition-colors hover:bg-white/20"
+                    >
+                        Back to the player
+                    </NuxtLink>
+                </div>
             </template>
 
             <template v-else>

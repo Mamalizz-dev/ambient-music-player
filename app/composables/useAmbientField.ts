@@ -1,11 +1,27 @@
 import * as THREE from "three";
+import {
+    classifyDevice,
+    deviceGfxBaseline,
+    publishGfxClass,
+    TIERS,
+    type GfxClass,
+} from "~/utils/ambient/device";
+import {
+    VERTEX_SHADER,
+    WEBGL_SCENES,
+    type WebglSceneId,
+} from "~/utils/ambient/shaders";
 import type { Rgb } from "~/utils/color";
 
 /**
- * The smoke field.
+ * The WebGL ambient field.
  *
- * The raymarching technique is unchanged — it is the visual foundation of the
- * product. What this owns is everything around it:
+ * One renderer, one render loop, one quality ladder — and a fragment shader
+ * that can be swapped underneath them. Switching scenes rebuilds a material;
+ * it never tears down the GL context, so there is no hitch and no moment
+ * where two contexts are alive at once.
+ *
+ * What this owns:
  *
  *  - a quality ladder that adapts to the device *while it runs*, so a weak
  *    GPU settles somewhere it can hold a steady frame instead of crawling;
@@ -18,14 +34,16 @@ import type { Rgb } from "~/utils/color";
  * Nothing here reads or writes Vue reactive state per frame.
  */
 
-export interface SmokeSceneOptions {
-    /** Degrees. Tilts the pillar across the viewport. */
+export interface AmbientFieldOptions {
+    /** Degrees. Tilts the smoke pillar across the viewport. */
     pillarRotation?: number;
     /** Movement while playing. Pausing damps towards a fraction of this. */
     baseSpeed?: number;
+    /** Which shader to start on. */
+    variant?: WebglSceneId;
 }
 
-export interface SmokeSceneControls {
+export interface AmbientSceneControls {
     isSupported: Readonly<Ref<boolean>>;
     /** Coarse device class, mirrored onto `<html data-gfx>` for CSS. */
     tierName: Readonly<Ref<GfxClass>>;
@@ -42,39 +60,9 @@ export interface SmokeSceneControls {
     setExposure(multiplier: number): void;
     /** A transient hit. Kicks the springs so they overshoot and settle. */
     pulse(strength?: number): void;
+    /** Swaps the fragment shader in place, reusing the GL context. */
+    setVariant(id: WebglSceneId): void;
 }
-
-export type GfxClass = "high" | "mid" | "low";
-
-/* ------------------------------------------------------------------ */
-/* Quality ladder                                                      */
-/* ------------------------------------------------------------------ */
-
-interface Tier {
-    /** Ceiling on drawing-buffer pixels. The scene upscales from here. */
-    pixels: number;
-    steps: number;
-    waves: number;
-    /**
-     * How far each march step travels. Fewer steps have to cover the same
-     * depth, otherwise the column is simply cut short instead of softened.
-     */
-    stepScale: number;
-    fps: number;
-    gfx: GfxClass;
-}
-
-/** Compile-time ceilings. Actual counts come from uniforms. */
-const MAX_STEPS = 56;
-const MAX_WAVES = 3;
-
-const TIERS: Tier[] = [
-    { pixels: 900_000, steps: 44, waves: 3, stepScale: 1.15, fps: 60, gfx: "high" },
-    { pixels: 620_000, steps: 36, waves: 2, stepScale: 1.3, fps: 60, gfx: "high" },
-    { pixels: 420_000, steps: 28, waves: 2, stepScale: 1.5, fps: 30, gfx: "mid" },
-    { pixels: 260_000, steps: 20, waves: 1, stepScale: 1.8, fps: 30, gfx: "mid" },
-    { pixels: 150_000, steps: 14, waves: 1, stepScale: 2.2, fps: 24, gfx: "low" },
-];
 
 /* Spring constants, tuned by feel rather than derived. */
 const SPEED_SPRING = 0.045;
@@ -97,41 +85,13 @@ const PROMOTE_RATIO = 1.1;
 const DEMOTE_AFTER_MS = 1200;
 const PROMOTE_AFTER_MS = 6000;
 
-interface DeviceClass {
-    /** Best tier this device may ever use. Index 0 is the richest. */
-    ceiling: number;
-    /** Where to begin, one rung below the cap so the device earns it. */
-    start: number;
-}
-
-/**
- * The ladder is capped by what the device *is*, not only by what it proves.
- *
- * Runtime measurement alone is not enough: a phone's GPU can be an order of
- * magnitude slower than its CPU suggests, and by the time a dropped-frame
- * average notices, the listener has already seen it stutter. So hardware
- * hints set a hard cap up front, and measurement only ever moves down from
- * there.
- */
-function classifyDevice(): DeviceClass {
-    const ua = navigator.userAgent;
-    const mobile = /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(ua);
-    const cores = navigator.hardwareConcurrency ?? 4;
-    const memory = (navigator as Navigator & { deviceMemory?: number }).deviceMemory ?? 4;
-    const weak = cores <= 4 || memory <= 4;
-
-    // A phone never renders the top tiers, however many cores it reports.
-    if (mobile) return weak ? { ceiling: 3, start: 4 } : { ceiling: 2, start: 3 };
-    if (weak) return { ceiling: 2, start: 3 };
-    if (cores <= 8) return { ceiling: 1, start: 2 };
-    return { ceiling: 0, start: 1 };
-}
-
-export function useSmokeScene(
+export function useAmbientField(
     container: Ref<HTMLElement | null>,
-    options: SmokeSceneOptions = {},
-): SmokeSceneControls {
-    const { pillarRotation = 35, baseSpeed = 0.5 } = options;
+    options: AmbientFieldOptions = {},
+): AmbientSceneControls {
+    const { pillarRotation = 35, baseSpeed = 0.5, variant = "smoke" } = options;
+
+    let sceneId: WebglSceneId = variant;
 
     const isSupported = ref(true);
     const tierName = ref<GfxClass>("mid");
@@ -148,6 +108,7 @@ export function useSmokeScene(
     let camera: THREE.OrthographicCamera | null = null;
     let geometry: THREE.PlaneGeometry | null = null;
     let material: THREE.ShaderMaterial | null = null;
+    let mesh: THREE.Mesh | null = null;
     let rafId: number | null = null;
     let renderFrame: ((now: number) => void) | null = null;
 
@@ -253,141 +214,6 @@ export function useSmokeScene(
     /* Shader                                                            */
     /* ---------------------------------------------------------------- */
 
-    const vertexShader = /* glsl */ `
-    varying vec2 vUv;
-    void main() {
-      vUv = uv;
-      gl_Position = vec4(position, 1.0);
-    }
-  `;
-
-    /*
-       The marching itself is untouched. Three differences from the original:
-
-       1. `uSteps` / `uWaveSteps` bound the loops at runtime, so the quality
-          controller never triggers a shader recompile.
-       2. `softSaturate` replaces `tanh`, which does not exist in GLSL ES 1.00
-          — the original only worked because Three upgrades shaders on WebGL2.
-          This keeps the effect alive on WebGL1-only hardware.
-       3. The wave rotation is two scalars instead of a uniform array; every
-          entry held the same value, and indexed array reads in the inner loop
-          stop some drivers from unrolling it.
-    */
-    const fragmentShader = /* glsl */ `
-    uniform float uTime;
-    uniform vec2 uResolution;
-    uniform vec3 uTopColor;
-    uniform vec3 uBottomColor;
-    uniform vec3 uBaseColor;
-    uniform float uIntensity;
-    uniform float uGlowAmount;
-    uniform float uPillarWidth;
-    uniform float uPillarHeight;
-    uniform float uNoiseIntensity;
-    uniform float uTurbulence;
-    uniform float uStepScale;
-    uniform float uRotCos;
-    uniform float uRotSin;
-    uniform float uPillarRotCos;
-    uniform float uPillarRotSin;
-    uniform float uWaveSin;
-    uniform float uWaveCos;
-    uniform int uSteps;
-    uniform int uWaveSteps;
-    varying vec2 vUv;
-
-    const float EPSILON = 0.001;
-    const float E = 2.71828182845904523536;
-
-    float noise(vec2 coord) {
-      vec2 r = (E * sin(E * coord));
-      return fract(r.x * r.y * (1.0 + coord.x));
-    }
-
-    vec3 softSaturate(vec3 x) {
-      vec3 e = exp(-2.0 * x);
-      return (1.0 - e) / (1.0 + e);
-    }
-
-    void main() {
-      vec2 fragCoord = vUv * uResolution;
-      vec2 uv = (fragCoord * 2.0 - uResolution) / uResolution.y;
-
-      uv = vec2(
-        uv.x * uPillarRotCos - uv.y * uPillarRotSin,
-        uv.x * uPillarRotSin + uv.y * uPillarRotCos
-      );
-
-      vec3 origin = vec3(0.0, 0.0, -10.0);
-      vec3 direction = normalize(vec3(uv, 1.0));
-
-      float maxDepth = 50.0;
-      float depth = 0.1;
-
-      float rotCos = uRotCos;
-      float rotSin = uRotSin;
-
-      vec3 color = vec3(0.0);
-
-      for (int i = 0; i < ${MAX_STEPS}; i++) {
-        if (i >= uSteps) break;
-
-        vec3 pos = origin + direction * depth;
-
-        float newX = pos.x * rotCos - pos.z * rotSin;
-        float newZ = pos.x * rotSin + pos.z * rotCos;
-        pos.x = newX;
-        pos.z = newZ;
-
-        vec3 deformed = pos;
-        deformed.y *= uPillarHeight;
-        deformed = deformed + vec3(0.0, uTime, 0.0);
-
-        float frequency = 1.0;
-        float amplitude = uTurbulence;
-        for (int j = 0; j < ${MAX_WAVES}; j++) {
-          if (j >= uWaveSteps) break;
-
-          float wx = deformed.x * uWaveCos - deformed.z * uWaveSin;
-          float wz = deformed.x * uWaveSin + deformed.z * uWaveCos;
-          deformed.x = wx;
-          deformed.z = wz;
-
-          float phase = uTime * float(j) * 2.0;
-          vec3 oscillation = cos(deformed.zxy * frequency - phase);
-          deformed += oscillation * amplitude;
-          frequency *= 2.0;
-          amplitude *= 0.5;
-        }
-
-        vec2 cosinePair = cos(deformed.xz);
-        float fieldDistance = length(cosinePair) - 0.2;
-
-        float radialBound = length(pos.xz) - uPillarWidth;
-        float k = 4.0;
-        float h = max(k - abs(-radialBound - (-fieldDistance)), 0.0);
-        fieldDistance = -(min(-radialBound, -fieldDistance) - h * h * 0.25 / k);
-
-        fieldDistance = abs(fieldDistance) * 0.15 + 0.01;
-
-        vec3 gradient = mix(uBottomColor, uTopColor, smoothstep(15.0, -15.0, pos.y));
-        color += gradient / fieldDistance;
-
-        if (fieldDistance < EPSILON || depth > maxDepth) break;
-        depth += fieldDistance * uStepScale;
-      }
-
-      float widthNormalization = uPillarWidth / 3.0;
-      color = softSaturate(color * uGlowAmount / widthNormalization);
-
-      float rnd = noise(gl_FragCoord.xy);
-      color -= rnd / 15.0 * uNoiseIntensity;
-
-      // Opaque: the canvas is the page's base layer, so the room's tint lives
-      // here instead of in a blended element stacked on top of it.
-      gl_FragColor = vec4(uBaseColor + max(color, 0.0) * uIntensity, 1.0);
-    }
-  `;
 
     /* ---------------------------------------------------------------- */
     /* Sizing                                                            */
@@ -410,21 +236,16 @@ export function useSmokeScene(
 
         renderer.setPixelRatio(Math.max(0.3, ratio));
         renderer.setSize(cssWidth, cssHeight, false);
-
-        const buffer = new THREE.Vector2();
-        renderer.getDrawingBufferSize(buffer);
-        (material.uniforms.uResolution!.value as THREE.Vector2).copy(buffer);
+        writeSharedUniforms();
     }
 
     function applyTier(): void {
         const current = TIERS[tier]!;
         if (material) {
-            material.uniforms.uSteps!.value = current.steps;
-            material.uniforms.uWaveSteps!.value = current.waves;
-            material.uniforms.uStepScale!.value = current.stepScale;
+            WEBGL_SCENES[sceneId].applyQuality(material.uniforms, tier);
         }
         tierName.value = current.gfx;
-        document.documentElement.dataset.gfx = current.gfx;
+        publishGfxClass(current.gfx);
         applySize();
     }
 
@@ -478,6 +299,54 @@ export function useSmokeScene(
     /* Lifecycle                                                         */
     /* ---------------------------------------------------------------- */
 
+    /** Uniforms every scene declares, written outside the per-frame path. */
+    function writeSharedUniforms(): void {
+        if (!material || !renderer) return;
+        const uniforms = material.uniforms;
+
+        const buffer = new THREE.Vector2();
+        renderer.getDrawingBufferSize(buffer);
+        (uniforms.uResolution!.value as THREE.Vector2).copy(buffer);
+
+        (uniforms.uTopColor!.value as THREE.Vector3).set(
+            topColor.r,
+            topColor.g,
+            topColor.b,
+        );
+        (uniforms.uBottomColor!.value as THREE.Vector3).set(
+            bottomColor.r,
+            bottomColor.g,
+            bottomColor.b,
+        );
+        (uniforms.uBaseColor!.value as THREE.Vector3).set(
+            baseColor.r,
+            baseColor.g,
+            baseColor.b,
+        );
+    }
+
+    /** (Re)compiles the active scene's material. Reuses the GL context. */
+    function buildMaterial(): void {
+        const definition = WEBGL_SCENES[sceneId];
+        const uniforms = definition.createUniforms({ pillarRotation });
+
+        const next = new THREE.ShaderMaterial({
+            vertexShader: VERTEX_SHADER,
+            fragmentShader: definition.fragment,
+            uniforms,
+            depthWrite: false,
+            depthTest: false,
+        });
+
+        const previous = material;
+        material = next;
+        definition.applyQuality(uniforms, tier);
+        writeSharedUniforms();
+
+        if (mesh) mesh.material = next;
+        previous?.dispose();
+    }
+
     function initScene(): void {
         const element = container.value;
         if (!element || renderer) return;
@@ -501,44 +370,12 @@ export function useSmokeScene(
             return;
         }
 
-        const waveAngle = 0.4;
-        const pillarRad = (pillarRotation * Math.PI) / 180;
-
-        material = new THREE.ShaderMaterial({
-            vertexShader,
-            fragmentShader,
-            uniforms: {
-                uTime: { value: 0 },
-                uResolution: { value: new THREE.Vector2(1, 1) },
-                uTopColor: { value: new THREE.Vector3(topColor.r, topColor.g, topColor.b) },
-                uBottomColor: {
-                    value: new THREE.Vector3(bottomColor.r, bottomColor.g, bottomColor.b),
-                },
-                uBaseColor: {
-                    value: new THREE.Vector3(baseColor.r, baseColor.g, baseColor.b),
-                },
-                uIntensity: { value: intensity },
-                uGlowAmount: { value: 0.005 },
-                uPillarWidth: { value: width },
-                uPillarHeight: { value: 0.4 },
-                uNoiseIntensity: { value: 0.6 },
-                uTurbulence: { value: turbulence },
-                uStepScale: { value: TIERS[tier]!.stepScale },
-                uRotCos: { value: 1 },
-                uRotSin: { value: 0 },
-                uPillarRotCos: { value: Math.cos(pillarRad) },
-                uPillarRotSin: { value: Math.sin(pillarRad) },
-                uWaveSin: { value: Math.sin(waveAngle) },
-                uWaveCos: { value: Math.cos(waveAngle) },
-                uSteps: { value: TIERS[tier]!.steps },
-                uWaveSteps: { value: TIERS[tier]!.waves },
-            },
-            depthWrite: false,
-            depthTest: false,
-        });
+        buildMaterial();
+        if (!material) return;
 
         geometry = new THREE.PlaneGeometry(2, 2);
-        scene.add(new THREE.Mesh(geometry, material));
+        mesh = new THREE.Mesh(geometry, material);
+        scene.add(mesh);
 
         element.appendChild(renderer.domElement);
         renderer.domElement.style.display = "block";
@@ -573,15 +410,17 @@ export function useSmokeScene(
 
             shaderTime += 0.016 * speed;
             const uniforms = material.uniforms;
-            uniforms.uTime!.value = shaderTime;
-            uniforms.uIntensity!.value = intensity;
-            uniforms.uTurbulence!.value = turbulence;
-            uniforms.uPillarWidth!.value = width;
 
-            const rotation = shaderTime * 0.3;
-            uniforms.uRotCos!.value = Math.cos(rotation);
-            uniforms.uRotSin!.value = Math.sin(rotation);
+            WEBGL_SCENES[sceneId].updateUniforms(uniforms, {
+                time: shaderTime,
+                intensity,
+                turbulence,
+                width,
+                beat,
+                energy,
+            });
 
+            // Colour is shared ground: every scene is tinted by the artwork.
             (uniforms.uTopColor!.value as THREE.Vector3).set(
                 topColor.r,
                 topColor.g,
@@ -630,6 +469,7 @@ export function useSmokeScene(
 
         renderer = null;
         material = null;
+        mesh = null;
         geometry = null;
         scene = null;
         camera = null;
@@ -640,7 +480,7 @@ export function useSmokeScene(
         const probe = document.createElement("canvas");
         if (!probe.getContext("webgl") && !probe.getContext("experimental-webgl")) {
             isSupported.value = false;
-            document.documentElement.dataset.gfx = "low";
+            publishGfxClass("low");
             return;
         }
 
@@ -670,7 +510,10 @@ export function useSmokeScene(
 
     onBeforeUnmount(() => {
         dispose();
-        delete document.documentElement.dataset.gfx;
+        // Hand the budget back to the device baseline rather than clearing
+        // it. A DOM-only scene still needs the page to shed backdrop blur
+        // and the artwork bloom on weak hardware.
+        publishGfxClass(deviceGfxBaseline());
     });
 
     /* ---------------------------------------------------------------- */
@@ -699,6 +542,12 @@ export function useSmokeScene(
         setExposure(multiplier) {
             exposure = multiplier < 0.5 ? 0.5 : multiplier > 2 ? 2 : multiplier;
             refreshTargets();
+        },
+
+        setVariant(id) {
+            if (id === sceneId) return;
+            sceneId = id;
+            if (material) buildMaterial();
         },
 
         pulse(strength = 1) {

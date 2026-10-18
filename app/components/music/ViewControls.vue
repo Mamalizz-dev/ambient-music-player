@@ -4,6 +4,8 @@ const view = usePlayerView();
 
 <template>
     <div class="flex items-center gap-1">
+        <MusicSceneControls />
+
         <UiIconButton
             :icon="view.isZen.value ? 'i-lucide-eye' : 'i-lucide-eye-off'"
             :label="view.isZen.value ? 'Show the player' : 'Hide everything but the scene'"

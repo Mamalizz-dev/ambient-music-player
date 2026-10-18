@@ -4,6 +4,10 @@
  * PKCE is the flow Spotify documents for browser apps: it needs the public
  * client id and no secret, so nothing confidential ever reaches the client.
  * The server-side secret is used only for reading public metadata.
+ *
+ * Nothing in here is reactive. It has to be callable from the Web Playback
+ * SDK's `getOAuthToken` callback, which runs outside any component, so the
+ * reactive mirror lives in `useSpotifyAccount` instead.
  */
 
 const AUTHORIZE_ENDPOINT = "https://accounts.spotify.com/authorize";
@@ -13,13 +17,31 @@ const VERIFIER_KEY = "ambient:spotify:verifier";
 const STATE_KEY = "ambient:spotify:state";
 const RETURN_KEY = "ambient:spotify:return";
 
-/** Everything the Web Playback SDK needs, and nothing more. */
+/**
+ * Marks a page load whose only job is to restart authorization on an origin
+ * Spotify will redirect back to. See `beginSpotifyAuthorization`.
+ */
+export const SPOTIFY_RESUME_PARAM = "spotify-connect";
+
+/**
+ * Carries the playlist being opened across an origin hop. Storage is scoped
+ * to an origin, so the URL is the only channel that survives the move.
+ */
+export const SPOTIFY_RESUME_SOURCE_PARAM = "spotify-resume-source";
+
+/**
+ * What the Web Playback SDK needs, plus read access to the listener's own
+ * playlists. Without those last two a private playlist still fails after the
+ * listener has connected, which reads as the connection itself having failed.
+ */
 const SPOTIFY_SCOPES = [
     "streaming",
     "user-read-email",
     "user-read-private",
     "user-read-playback-state",
     "user-modify-playback-state",
+    "playlist-read-private",
+    "playlist-read-collaborative",
 ].join(" ");
 
 interface StoredSession {
@@ -41,13 +63,65 @@ export function isSpotifyConfigured(): boolean {
     return Boolean(clientId);
 }
 
+/* ------------------------------------------------------------------ */
+/* Redirect origin                                                     */
+/* ------------------------------------------------------------------ */
+
+const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "::1", "[::1]"]);
+
+/**
+ * The origin Spotify is willing to send the listener back to.
+ *
+ * Spotify refuses `localhost` outright — a loopback redirect has to be the
+ * explicit IP literal — while dev servers answer on `localhost` by default.
+ * So the origin the app is *running* on is routinely not one that can receive
+ * the callback, and the two have to be reconciled before authorizing.
+ */
+function authOrigin(): string {
+    const { protocol, hostname, port } = window.location;
+    if (hostname !== "localhost") return window.location.origin;
+    return `${protocol}//127.0.0.1${port ? `:${port}` : ""}`;
+}
+
 export function getRedirectUri(): string {
-    return `${window.location.origin}/callback/spotify`;
+    return `${authOrigin()}/callback/spotify`;
+}
+
+/**
+ * Spotify accepts HTTPS, or plain HTTP only for an explicit loopback IP.
+ * Anything else — a LAN address, an http tunnel — is rejected by the
+ * authorize endpoint with a Spotify-hosted error page we never get to read,
+ * so we say so ourselves rather than sending the listener into a dead end.
+ */
+export function describeRedirectProblem(): string | null {
+    if (!import.meta.client) return null;
+
+    const { protocol, hostname } = window.location;
+    if (protocol === "https:") return null;
+    if (LOOPBACK_HOSTS.has(hostname.toLowerCase())) return null;
+
+    return "Spotify only allows sign-in over HTTPS or a loopback address. Open the app on https:// or http://127.0.0.1 to connect.";
 }
 
 /* ------------------------------------------------------------------ */
 /* Session storage                                                     */
 /* ------------------------------------------------------------------ */
+
+type SessionListener = (connected: boolean) => void;
+const listeners = new Set<SessionListener>();
+
+/** Lets the reactive layer follow a session that changes outside Vue. */
+export function onSpotifySessionChange(listener: SessionListener): () => void {
+    listeners.add(listener);
+    return () => {
+        listeners.delete(listener);
+    };
+}
+
+function notify(): void {
+    const connected = hasSpotifySession();
+    for (const listener of listeners) listener(connected);
+}
 
 function readSession(): StoredSession | null {
     if (hydrated) return session;
@@ -73,6 +147,20 @@ function writeSession(next: StoredSession | null): void {
     } catch {
         // Private browsing — the session simply will not survive a reload.
     }
+
+    notify();
+}
+
+/**
+ * Re-reads storage, for when another tab signed in or out. The in-memory copy
+ * is authoritative during a page's life, so this is the only way back.
+ */
+export function syncSpotifySession(): void {
+    const before = hasSpotifySession();
+    hydrated = false;
+    session = null;
+    const after = hasSpotifySession();
+    if (before !== after) notify();
 }
 
 export function hasSpotifySession(): boolean {
@@ -117,8 +205,35 @@ async function deriveChallenge(verifier: string): Promise<string> {
 /* Flow                                                                */
 /* ------------------------------------------------------------------ */
 
-export async function beginSpotifyAuthorization(returnTo: string): Promise<void> {
+export async function beginSpotifyAuthorization(
+    returnTo: string,
+    /**
+     * A link to resume once connected. Only needed when the flow has to
+     * change origin, because storage does not cross that boundary.
+     */
+    resumeSource?: string | null,
+): Promise<void> {
     if (!clientId) throw new Error("spotify-client-id-missing");
+
+    const problem = describeRedirectProblem();
+    if (problem) throw new Error(problem);
+
+    /*
+     * The verifier lives in sessionStorage, which is scoped to a single
+     * origin. So when the redirect origin differs from the one we are on, the
+     * hop has to happen *before* the verifier is written — otherwise the
+     * callback arrives on 127.0.0.1 with nothing to exchange the code
+     * against, and the listener is told their sign-in link expired.
+     */
+    if (authOrigin() !== window.location.origin) {
+        const resume = new URL(returnTo || "/", authOrigin());
+        resume.searchParams.set(SPOTIFY_RESUME_PARAM, "1");
+        if (resumeSource) {
+            resume.searchParams.set(SPOTIFY_RESUME_SOURCE_PARAM, resumeSource);
+        }
+        window.location.replace(resume.toString());
+        return;
+    }
 
     const verifier = randomString();
     const state = randomString(24);
@@ -145,6 +260,26 @@ export interface AuthorizationResult {
     returnTo: string;
     /** User-facing copy; only present when `ok` is false. */
     message?: string;
+}
+
+/** Spotify's own words, where they are specific enough to act on. */
+function describeTokenFailure(error: unknown): string {
+    const data = (error as {
+        data?: { error?: string; error_description?: string };
+    })?.data;
+
+    if (data?.error === "invalid_grant") {
+        return "That sign-in had already been used. Connect again to get a fresh one.";
+    }
+
+    if (data?.error === "invalid_client") {
+        return "Spotify did not recognise this app's client id.";
+    }
+
+    const reason = data?.error_description ?? data?.error;
+    return reason
+        ? `Spotify rejected the sign-in: ${reason}`
+        : "Spotify rejected the sign-in.";
 }
 
 export async function completeSpotifyAuthorization(
@@ -205,7 +340,7 @@ export async function completeSpotifyAuthorization(
         return { ok: true, returnTo };
     } catch (error) {
         console.error("[spotify] token exchange failed", error);
-        return { ok: false, returnTo, message: "Spotify rejected the sign-in." };
+        return { ok: false, returnTo, message: describeTokenFailure(error) };
     }
 }
 

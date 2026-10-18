@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import gsap from "gsap";
 import { Flip } from "gsap/Flip";
-import type { SmokeSceneControls } from "~/composables/useSmokeScene";
+import type { AmbientSceneControls } from "~/composables/useAmbientField";
 
 if (import.meta.client) gsap.registerPlugin(Flip);
 
@@ -10,7 +10,7 @@ const view = usePlayerView();
 const prefersReducedMotion = useMediaQuery("(prefers-reduced-motion: reduce)");
 
 /** Filled once the WebGL scene has mounted on the client. */
-const smoke = shallowRef<SmokeSceneControls | null>(null);
+const smoke = shallowRef<AmbientSceneControls | null>(null);
 
 useAmbientEnvironment(smoke);
 useMediaSession();
@@ -25,14 +25,21 @@ const hasPlaylist = computed(
 /* ------------------------------------------------------------------ */
 
 let flipState: Flip.FlipState | null = null;
+/** Where the playlist was standing before the grid collapsed under it. */
+let playlistRect: DOMRect | null = null;
 
-// Captured synchronously, before Vue touches the DOM, so Flip sees the
-// layout the listener is actually looking at.
+// Captured synchronously, before Vue touches the DOM, so both the hero and
+// the departing playlist are measured in the layout the listener can still
+// see. Reading these from a leave hook would be too late: the grid has
+// already become a single centred column by then.
 watch(
     () => view.isCinema.value,
-    () => {
+    (entering) => {
         if (prefersReducedMotion.value) return;
         flipState = Flip.getState("[data-flip]");
+        playlistRect = entering
+            ? (document.getElementById("playlist")?.getBoundingClientRect() ?? null)
+            : null;
     },
     { flush: "sync" },
 );
@@ -105,10 +112,32 @@ function fadeOut(element: Element, done: () => void): void {
 
 function slideOutPlaylist(element: Element, done: () => void): void {
     if (prefersReducedMotion.value) return done();
+
+    const rect = playlistRect;
+    playlistRect = null;
+
+    // Pin the list to the spot it already occupies before letting go of it.
+    // Otherwise it stays a flex child while the grid becomes a single centred
+    // column, and the browser visibly squeezes it narrower on the way out —
+    // a reflow, not an animation.
+    if (rect) {
+        gsap.set(element, {
+            position: "fixed",
+            left: rect.left,
+            top: rect.top,
+            width: rect.width,
+            height: rect.height,
+            margin: 0,
+            zIndex: 5,
+            pointerEvents: "none",
+        });
+    }
+
+    // Transform and opacity only, so it leaves as one rigid object.
     gsap.to(element, {
         opacity: 0,
-        x: 36,
-        duration: 0.4,
+        x: 64,
+        duration: 0.42,
         ease: "power2.in",
         onComplete: done,
     });
@@ -116,15 +145,18 @@ function slideOutPlaylist(element: Element, done: () => void): void {
 
 function slideInPlaylist(element: Element, done: () => void): void {
     if (prefersReducedMotion.value) return done();
+
+    // Waits for the hero to have started back towards its column, so the two
+    // read as one move rather than two things happening at once.
     gsap.fromTo(
         element,
-        { opacity: 0, x: 28 },
+        { opacity: 0, x: 56 },
         {
             opacity: 1,
             x: 0,
-            duration: 0.6,
+            duration: 0.65,
             ease: "power3.out",
-            delay: 0.25,
+            delay: 0.3,
             clearProps: "all",
             onComplete: done,
         },
@@ -200,6 +232,7 @@ useHead({
                                 next
                             </p>
 
+                            <MusicAccountControls />
                             <MusicViewControls />
                         </div>
                     </header>

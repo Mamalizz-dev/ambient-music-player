@@ -23,6 +23,7 @@ import type {
     PlaybackAdapterEvents,
     PlayerError,
 } from "~/types/player";
+import { peekPendingSource } from "~/utils/music/pendingSource";
 import {
     beginSpotifyAuthorization,
     clearSpotifySession,
@@ -145,11 +146,20 @@ function toPlayerError(error: unknown): PlayerError {
                 action: "connect-spotify",
             };
         case "not-configured":
-            return {
-                code: "not-configured",
-                message: "Spotify isn't set up yet. Connect your account to load it.",
-                action: "connect-spotify",
-            };
+            // No client id means no sign-in exists to offer — pointing at a
+            // Connect button here is how a dead end gets dressed up as a fix.
+            return isSpotifyConfigured()
+                ? {
+                      code: "not-configured",
+                      message:
+                          "Connect your Spotify account to load this playlist.",
+                      action: "connect-spotify",
+                  }
+                : {
+                      code: "not-configured",
+                      message:
+                          "This app has no Spotify credentials configured, so Spotify links can't be loaded.",
+                  };
         default:
             return {
                 code: "network",
@@ -620,7 +630,10 @@ export function createSpotifyAdapter(): PlaybackAdapter {
         },
 
         async connect() {
-            await beginSpotifyAuthorization(window.location.pathname);
+            await beginSpotifyAuthorization(
+                `${window.location.pathname}${window.location.search}`,
+                peekPendingSource(),
+            );
         },
 
         disconnect() {

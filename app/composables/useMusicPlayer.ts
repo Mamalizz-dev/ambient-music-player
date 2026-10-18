@@ -13,7 +13,12 @@ import type {
 import { parseMusicUrl, guessProviderLabel } from "~/utils/music/parseMusicUrl";
 import { getProvider } from "~/utils/music/providers";
 import { prefetchArtworkPalette } from "~/utils/music/artworkPalette";
-import { configureSpotifyAuth } from "~/utils/music/spotifyAuth";
+import { configureSpotifyAuth, hasSpotifySession } from "~/utils/music/spotifyAuth";
+import {
+    peekPendingSource,
+    takePendingSource,
+    writePendingSource,
+} from "~/utils/music/pendingSource";
 import { clamp } from "~/utils/format";
 
 const PREFS_KEY = "ambient:prefs";
@@ -77,6 +82,23 @@ export function useMusicPlayer() {
     /** Bumped on every track change so the visual layer can react once. */
     const trackChangeTick = useState<number>("mp:track-tick", () => 0);
 
+    /**
+     * The provider of the last URL the listener tried, whether or not it
+     * loaded. A failed load leaves no playlist behind, and connecting an
+     * account is needed precisely then, so the provider cannot be derived
+     * from the playlist alone.
+     */
+    const attemptedProvider = useState<MusicProviderId | null>(
+        "mp:attempted-provider",
+        () => null,
+    );
+
+    /** Shared with `useSpotifyAccount` so every connect button agrees. */
+    const isConnectingProvider = useState<boolean>(
+        "spotify:connecting",
+        () => false,
+    );
+
     /* ---------------------------------------------------------------- */
     /* Derived                                                           */
     /* ---------------------------------------------------------------- */
@@ -89,6 +111,11 @@ export function useMusicPlayer() {
 
     const provider = computed<MusicProviderId | null>(
         () => playlist.value?.provider ?? null,
+    );
+
+    /** What the listener is dealing with right now — loaded or merely tried. */
+    const activeProvider = computed<MusicProviderId | null>(
+        () => playlist.value?.provider ?? attemptedProvider.value,
     );
 
     /** Playback order, honouring shuffle. */
@@ -158,6 +185,7 @@ export function useMusicPlayer() {
     function readStoredSource(): PersistedSource | null {
         return readJson<PersistedSource>(SOURCE_KEY);
     }
+
 
     /* ---------------------------------------------------------------- */
     /* Runtime wiring                                                    */
@@ -516,6 +544,7 @@ export function useMusicPlayer() {
             return false;
         }
 
+        attemptedProvider.value = parsed.provider;
         loadError.value = null;
         playbackError.value = null;
         isPlaylistLoading.value = true;
@@ -546,6 +575,7 @@ export function useMusicPlayer() {
                 id: parsed.id,
                 url: parsed.url,
             });
+            takePendingSource();
 
             const adapter = adapterFor(parsed.provider);
             active.active = adapter;
@@ -559,7 +589,16 @@ export function useMusicPlayer() {
 
             return true;
         } catch (error) {
-            loadError.value = toLoadError(error, rawUrl);
+            const failure = toLoadError(error, rawUrl);
+            loadError.value = failure;
+
+            // They are about to be sent off to Spotify. Remember what they
+            // were opening so that coming back finishes the job rather than
+            // dropping them at an empty field.
+            if (failure.action === "connect-spotify") {
+                writePendingSource(parsed.url);
+            }
+
             return false;
         } finally {
             isPlaylistLoading.value = false;
@@ -576,6 +615,26 @@ export function useMusicPlayer() {
     /** Re-loads the playlist saved in the previous session, if there is one. */
     async function restoreLastSource(): Promise<void> {
         if (!ensureRuntime() || playlist.value) return;
+
+        /*
+         * A load that was interrupted by "connect your account first" comes
+         * first: the listener went away to do exactly that and is now back.
+         * Any error from this one is kept, because finishing this is the
+         * reason they returned — unlike a restore, which must stay quiet.
+         */
+        /*
+         * Peeked, not consumed: the sign-in flow can pass through a page load
+         * of its own on the way out — changing origin needs one — and
+         * swallowing the errand there would lose the link for good. It stays
+         * open until there is a session that can actually run it.
+         */
+        const pending = peekPendingSource();
+        if (pending && hasSpotifySession()) {
+            takePendingSource();
+            await loadPlaylistUrl(pending);
+            return;
+        }
+
         const stored = readStoredSource();
         if (!stored?.url) return;
 
@@ -601,16 +660,54 @@ export function useMusicPlayer() {
     /* Provider connection                                               */
     /* ---------------------------------------------------------------- */
 
-    async function connectProvider(): Promise<void> {
-        const id = provider.value;
-        if (!id) return;
-        await adapterFor(id).connect?.();
+    /**
+     * Starts the provider's sign-in flow.
+     *
+     * `provider` is derived from the *loaded* playlist, which is empty in the
+     * one case that matters most: a load that failed because the listener is
+     * not connected. Resolving the target from the attempted URL as well is
+     * what stops this being a button that does nothing.
+     */
+    async function connectProvider(target?: MusicProviderId): Promise<void> {
+        const id = target ?? activeProvider.value ?? "spotify";
+        const adapter = adapterFor(id);
+        if (!adapter.connect) return;
+
+        isConnectingProvider.value = true;
+
+        try {
+            await adapter.connect();
+            // On success the page is already leaving for the provider, so the
+            // button is left busy until it does.
+        } catch (error) {
+            isConnectingProvider.value = false;
+
+            // Starting a sign-in can fail outright — an origin the provider
+            // refuses to redirect to, most often. Saying nothing here is how
+            // a connect button comes to look broken.
+            playbackError.value = {
+                code: "auth",
+                message:
+                    error instanceof Error &&
+                    error.message !== "spotify-client-id-missing"
+                        ? error.message
+                        : "Sign-in could not be started.",
+            };
+        }
     }
 
-    function disconnectProvider(): void {
-        const id = provider.value;
+    function disconnectProvider(target?: MusicProviderId): void {
+        const id = target ?? activeProvider.value;
         if (!id) return;
         adapterFor(id).disconnect?.();
+    }
+
+    /**
+     * Hands over a link before a sign-in navigates the page away, so that
+     * coming back resumes it instead of greeting them with an empty field.
+     */
+    function rememberPendingSource(url: string): void {
+        writePendingSource(url);
     }
 
     /* ---------------------------------------------------------------- */
@@ -628,6 +725,7 @@ export function useMusicPlayer() {
         currentTrack,
         currentIndex,
         provider,
+        activeProvider,
         isPlaying,
         isTrackLoading,
         isPlaylistLoading,
@@ -661,6 +759,7 @@ export function useMusicPlayer() {
         cycleRepeat,
         connectProvider,
         disconnectProvider,
+        rememberPendingSource,
 
         // escape hatch for rAF consumers — never reactive
         getPositionMs,
