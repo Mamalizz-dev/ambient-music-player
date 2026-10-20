@@ -55,25 +55,47 @@ export async function getAppAccessToken(event: H3Event): Promise<string> {
     return cachedToken.value;
 }
 
+/**
+ * Spotify's own explanation of a refusal. It is the difference between
+ * "that playlist is private" and "User not registered in the Developer
+ * Dashboard" — only one of which the listener can act on.
+ */
+export function spotifyReason(error: unknown): string | undefined {
+    const message = (error as { data?: { error?: { message?: string } } })?.data
+        ?.error?.message;
+    return typeof message === "string" && message.trim() ? message.trim() : undefined;
+}
+
 /** Translates a Spotify HTTP failure into copy a listener can act on. */
 export function toSpotifyError(error: unknown): never {
     const status =
         (error as { status?: number; statusCode?: number })?.statusCode ??
         (error as { status?: number })?.status;
+    const reason = spotifyReason(error);
 
     if (status === 404) {
         throw createError({
             statusCode: 404,
             statusMessage: "Playlist not found",
-            data: { code: "not-found" },
+            data: { code: "not-found", reason },
         });
     }
 
-    if (status === 401 || status === 403) {
+    // A rejected token and a refused playlist are different problems with
+    // different fixes, so they must not arrive as the same error.
+    if (status === 401) {
+        throw createError({
+            statusCode: 401,
+            statusMessage: "Spotify rejected the credentials",
+            data: { code: "auth", reason },
+        });
+    }
+
+    if (status === 403) {
         throw createError({
             statusCode: 403,
-            statusMessage: "Playlist is private or restricted",
-            data: { code: "forbidden" },
+            statusMessage: "Spotify refused the request",
+            data: { code: "forbidden", reason },
         });
     }
 

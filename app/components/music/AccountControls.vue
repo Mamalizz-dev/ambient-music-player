@@ -10,6 +10,7 @@ const player = useMusicPlayer();
 const spotify = useSpotifyAccount();
 
 const open = ref(false);
+const showUri = ref(false);
 
 async function connect(): Promise<void> {
     if (!spotify.isConfigured.value) return;
@@ -93,6 +94,35 @@ function disconnect(): void {
                     >
                         {{ spotify.isConnecting.value ? "Opening Spotify…" : "Connect Spotify" }}
                     </button>
+
+                    <!--
+                        Spotify compares this character for character and, on a
+                        mismatch, says only "not matching configuration". The
+                        value it is comparing against belongs on screen.
+                    -->
+                    <div v-if="!spotify.blockedReason.value" class="mt-3 border-t border-white/10 pt-2.5">
+                        <button
+                            type="button"
+                            class="flex w-full items-center justify-between gap-2 text-[11.5px] text-white/40 transition-colors hover:text-white/70"
+                            :aria-expanded="showUri"
+                            @click="showUri = !showUri"
+                        >
+                            Sign-in rejected?
+                            <UIcon
+                                name="i-lucide-chevron-down"
+                                class="size-3.5 transition-transform duration-200"
+                                :class="showUri && 'rotate-180'"
+                            />
+                        </button>
+
+                        <div v-if="showUri" class="mt-2">
+                            <p class="text-[11.5px] leading-relaxed text-white/40">
+                                Your Spotify app must list this redirect URI
+                                exactly — no trailing slash, same port:
+                            </p>
+                            <MusicSpotifyRedirectUri class="mt-1.5" />
+                        </div>
+                    </div>
                 </template>
 
                 <p

@@ -125,25 +125,61 @@ async function fetchWithUserToken(
     return normalizeSpotifyPlaylist(playlist, tracks, parsed.url);
 }
 
+/**
+ * Spotify's own words about a refusal, from either shape it can arrive in:
+ * proxied through our server, or straight from the Web API.
+ */
+function reasonFrom(error: unknown): string | undefined {
+    const candidate =
+        (error as { data?: { data?: { reason?: string } } })?.data?.data?.reason ??
+        (error as { data?: { error?: { message?: string } } })?.data?.error?.message;
+    return typeof candidate === "string" && candidate.trim()
+        ? candidate.trim()
+        : undefined;
+}
+
+/** Appends Spotify's explanation when there is one worth reading. */
+function withReason(message: string, reason: string | undefined): string {
+    return reason ? `${message} Spotify said: "${reason}".` : message;
+}
+
 function toPlayerError(error: unknown): PlayerError {
     const data = (error as { data?: { data?: { code?: string } } })?.data?.data;
     const status = (error as { statusCode?: number })?.statusCode;
+    const reason = reasonFrom(error);
 
     switch (data?.code ?? status) {
         case "not-found":
         case 404:
             return {
                 code: "not-found",
-                message: "That playlist doesn't exist, or Spotify won't share it.",
+                message: withReason(
+                    "Spotify wouldn't share that playlist. Editorial and algorithmic playlists are closed to third-party apps.",
+                    reason,
+                ),
             };
-        case "forbidden":
-        case 403:
+
+        // A rejected token is not a private playlist. Reconnecting fixes one
+        // and does nothing for the other, so they cannot share a message.
+        case "auth":
         case 401:
             return {
-                code: "forbidden",
-                message:
-                    "That playlist is private. Connect Spotify, or make the playlist public.",
+                code: "auth",
+                message: withReason(
+                    "Spotify rejected the session. Connect again.",
+                    reason,
+                ),
                 action: "connect-spotify",
+            };
+
+        case "forbidden":
+        case 403:
+            return {
+                code: "forbidden",
+                message: withReason(
+                    "Spotify refused that playlist. If this app is still in development mode, the listening account has to be added to it under Settings → User Management.",
+                    reason,
+                ),
             };
         case "not-configured":
             // No client id means no sign-in exists to offer — pointing at a
@@ -181,9 +217,14 @@ export async function fetchSpotifyPlaylist(
         const code = (error as { data?: { data?: { code?: string } } })?.data?.data
             ?.code;
 
-        // The server has no client secret — try the listener's own session.
+        // The server has no client secret, or its own token was refused —
+        // either way the listener's session may still be able to read this.
         const canRetryAsUser =
-            (code === "not-configured" || status === 403 || status === 404) &&
+            (code === "not-configured" ||
+                code === "auth" ||
+                status === 401 ||
+                status === 403 ||
+                status === 404) &&
             hasSpotifySession();
 
         if (canRetryAsUser) {
