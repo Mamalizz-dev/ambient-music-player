@@ -34,6 +34,15 @@ export default defineNuxtConfig({
     colorMode: { preference: "dark", fallback: "dark" },
 
     /*
+     * One hand-rolled collection holding a single SVG. Pulling in a brand
+     * icon package for one mark cost 1.9 MB gzipped — the whole set ships,
+     * not the icon you used.
+     */
+    icon: {
+        customCollections: [{ prefix: "brand", dir: "./app/assets/icons" }],
+    },
+
+    /*
      * Spotify refuses `localhost` as an OAuth redirect target and requires the
      * explicit loopback IP, so the dev server has to answer on that exact
      * origin. Nuxt otherwise binds IPv6 loopback, leaving `http://127.0.0.1`

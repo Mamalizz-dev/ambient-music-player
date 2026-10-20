@@ -10,6 +10,8 @@ const props = withDefaults(
         disabled?: boolean;
         loading?: boolean;
         pressed?: boolean;
+        /** Overrides the icon's colour — for a brand mark that owns its own. */
+        iconClass?: string;
     }>(),
     { size: "md", variant: "ghost", active: false, disabled: false, loading: false },
 );
@@ -23,7 +25,7 @@ const sizeClass = computed(
         })[props.size],
 );
 
-const iconClass = computed(
+const sizeIconClass = computed(
     () => ({ sm: "size-4", md: "size-[18px]", lg: "size-6" })[props.size],
 );
 
@@ -53,7 +55,7 @@ const variantClass = computed(() => {
     >
         <UIcon
             :name="loading ? 'i-lucide-loader-circle' : icon"
-            :class="[iconClass, loading && 'animate-spin']"
+            :class="[sizeIconClass, !loading && iconClass, loading && 'animate-spin']"
         />
 
         <!-- A dot, not a fill, so the row of controls keeps one silhouette. -->

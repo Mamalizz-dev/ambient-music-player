@@ -2,6 +2,7 @@ import {
     beginSpotifyAuthorization,
     clearSpotifySession,
     describeRedirectProblem,
+    getRedirectUri,
     hasSpotifySession,
     onSpotifySessionChange,
     syncSpotifySession,
@@ -35,9 +36,16 @@ export function useSpotifyAccount() {
      */
     const isReady = useState<boolean>("spotify:ready", () => false);
 
+    /**
+     * The exact URI to register with Spotify, for wherever this is running.
+     * Guessing it is the single most common way setup goes wrong.
+     */
+    const redirectUri = useState<string>("spotify:redirect-uri", () => "");
+
     if (import.meta.client) {
         onMounted(() => {
             isConnected.value = hasSpotifySession();
+            redirectUri.value = getRedirectUri();
             isReady.value = true;
             const stop = onSpotifySessionChange((connected) => {
                 isConnected.value = connected;
@@ -90,6 +98,7 @@ export function useSpotifyAccount() {
         isConnected,
         isConnecting,
         isReady,
+        redirectUri,
         blockedReason,
         error,
         connect,

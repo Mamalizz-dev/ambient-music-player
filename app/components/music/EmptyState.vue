@@ -13,26 +13,34 @@ const spotify = useSpotifyAccount();
  * screen, so the way to meet it belongs here — not only behind an icon.
  */
 const connection = computed(() => {
-    if (!spotify.isConfigured.value) {
-        return {
-            tone: "muted" as const,
-            note: "Spotify isn't configured for this app, so only SoundCloud links will load.",
-        };
-    }
-    if (spotify.blockedReason.value) {
-        return { tone: "warning" as const, note: spotify.blockedReason.value };
-    }
     if (spotify.isConnected.value) {
         return {
-            tone: "muted" as const,
+            tone: "connected" as const,
             note: "Spotify connected. SoundCloud needs no sign-in.",
         };
     }
+    if (spotify.blockedReason.value) {
+        return { tone: "blocked" as const, note: spotify.blockedReason.value };
+    }
+    // Missing client id included: the button stays, and leads to the fix.
     return {
         tone: "action" as const,
-        note: "Spotify won't play anything until you do. SoundCloud works right away.",
+        note: spotify.isConfigured.value
+            ? "Spotify won't play anything until you do. SoundCloud works right away."
+            : "SoundCloud works right away, with no sign-in at all.",
     };
 });
+
+/** Shown in place of signing in when there is no client id to sign in with. */
+const showSetup = ref(false);
+
+async function onConnect(): Promise<void> {
+    if (!spotify.isConfigured.value) {
+        showSetup.value = !showSetup.value;
+        return;
+    }
+    await player.connectProvider("spotify");
+}
 
 let context: gsap.Context | null = null;
 
@@ -114,18 +122,23 @@ onBeforeUnmount(() => {
                         v-if="connection.tone === 'action'"
                         type="button"
                         :disabled="spotify.isConnecting.value"
+                        :aria-expanded="
+                            spotify.isConfigured.value ? undefined : showSetup
+                        "
                         class="surface inline-flex items-center gap-2.5 rounded-xl border border-white/10 px-4 py-2.5 text-[13.5px] font-medium text-white transition-[border-color,background-color,transform] duration-200 hover:border-white/25 hover:bg-white/[0.06] active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-50"
-                        @click="player.connectProvider('spotify')"
+                        @click="onConnect()"
                     >
                         <UIcon
                             :name="
                                 spotify.isConnecting.value
                                     ? 'i-lucide-loader-circle'
-                                    : 'i-lucide-user-round'
+                                    : 'i-brand-spotify'
                             "
                             :class="[
                                 'size-4',
-                                spotify.isConnecting.value && 'animate-spin',
+                                spotify.isConnecting.value
+                                    ? 'animate-spin'
+                                    : 'text-[#1DB954]',
                             ]"
                         />
                         {{
@@ -138,13 +151,27 @@ onBeforeUnmount(() => {
                     <p
                         class="max-w-[22rem] text-[12.5px] leading-relaxed text-balance"
                         :class="
-                            connection.tone === 'warning'
+                            connection.tone === 'blocked'
                                 ? 'text-amber-200/70'
                                 : 'text-white/30'
                         "
                     >
                         {{ connection.note }}
                     </p>
+
+                    <Transition
+                        enter-active-class="transition duration-300 ease-[var(--ease-out-soft)]"
+                        enter-from-class="opacity-0 -translate-y-1"
+                        leave-active-class="transition duration-150"
+                        leave-to-class="opacity-0"
+                    >
+                        <div
+                            v-if="showSetup && !spotify.isConfigured.value"
+                            class="surface mt-1 w-full max-w-[26rem] rounded-xl border border-white/10 p-3.5"
+                        >
+                            <MusicSpotifySetup />
+                        </div>
+                    </Transition>
                 </div>
             </Transition>
 

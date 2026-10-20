@@ -240,9 +240,17 @@ onMounted(() => {
                     @click="connect()"
                 >
                     <UIcon
-                        v-if="spotify.isConnecting.value"
-                        name="i-lucide-loader-circle"
-                        class="size-3.5 animate-spin"
+                        :name="
+                            spotify.isConnecting.value
+                                ? 'i-lucide-loader-circle'
+                                : 'i-brand-spotify'
+                        "
+                        :class="[
+                            'size-3.5',
+                            spotify.isConnecting.value
+                                ? 'animate-spin'
+                                : 'text-[#1DB954]',
+                        ]"
                     />
                     {{ spotify.isConnecting.value ? "Opening Spotify…" : "Connect Spotify" }}
                 </button>

@@ -12,6 +12,7 @@ const spotify = useSpotifyAccount();
 const open = ref(false);
 
 async function connect(): Promise<void> {
+    if (!spotify.isConfigured.value) return;
     open.value = false;
     await player.connectProvider("spotify");
 }
@@ -23,18 +24,14 @@ function disconnect(): void {
 </script>
 
 <template>
-    <!-- With no client id there is no sign-in to offer, so there is no control. -->
-    <UPopover
-        v-if="spotify.isConfigured.value"
-        v-model:open="open"
-        :content="{ align: 'end', sideOffset: 10 }"
-    >
+    <!--
+        Always rendered. Removing it when the app has no client id is
+        indistinguishable, from the outside, from the login being missing.
+    -->
+    <UPopover v-model:open="open" :content="{ align: 'end', sideOffset: 10 }">
         <UiIconButton
-            :icon="
-                spotify.isConnected.value
-                    ? 'i-lucide-user-round-check'
-                    : 'i-lucide-user-round'
-            "
+            icon="i-brand-spotify"
+            icon-class="text-[#1DB954]"
             :label="
                 spotify.isConnected.value
                     ? 'Spotify account connected'
@@ -47,7 +44,10 @@ function disconnect(): void {
         />
 
         <template #content>
-            <div class="glass w-72 rounded-xl p-3">
+            <div
+                class="glass rounded-xl p-3"
+                :class="spotify.isConfigured.value ? 'w-72' : 'w-80'"
+            >
                 <p
                     class="text-[10.5px] font-medium tracking-[0.16em] text-white/35 uppercase"
                 >
@@ -72,6 +72,9 @@ function disconnect(): void {
                         Disconnect
                     </button>
                 </template>
+
+                <!-- No client id: say what is missing and how to supply it. -->
+                <MusicSpotifySetup v-else-if="!spotify.isConfigured.value" class="mt-2" />
 
                 <template v-else>
                     <p class="mt-2 text-[12.5px] leading-relaxed text-white/55">
