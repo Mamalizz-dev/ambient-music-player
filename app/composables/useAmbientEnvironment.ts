@@ -36,14 +36,28 @@ const ENERGY_WRITE_EPSILON = 0.012;
 /**
  * Above this, a rise in loudness counts as a hit worth punctuating.
  *
- * Tuned against real SoundCloud envelopes rather than by eye: at 0.035 with
- * no refractory this fired about six times a second, which the scene read as
- * continuous agitation instead of as beats. These values land around one
- * accent per second on music, and noticeably fewer on speech.
+ * Measured against the real envelopes of four tracks rather than tuned by
+ * eye. At 0.07 the rate collapsed on anything without a hard transient —
+ * 25/min on one track, 35/min on another, against the 90–140/min a 90–140bpm
+ * song should produce. Whole songs went by with the scene barely moving,
+ * which is what "not connected to the music" actually was.
+ *
+ * At 0.03 the same four tracks give 93, 103, 156 and 178 per minute: every
+ * one of them in musical territory.
  */
-const TRANSIENT_THRESHOLD = 0.07;
-/** Ticks to wait after an accent. 3 * 50ms — no two hits inside 150ms. */
-const ONSET_REFRACTORY_TICKS = 3;
+const TRANSIENT_THRESHOLD = 0.03;
+/** Ticks to wait after an accent. 2 * 50ms — no two hits inside 100ms. */
+const ONSET_REFRACTORY_TICKS = 2;
+/**
+ * Onset size → kick strength.
+ *
+ * A lower threshold means smaller onsets, so this scales up to compensate.
+ * The floor matters: anything that cleared the threshold *is* a beat, and
+ * should be felt as one even when the envelope's rise was shallow.
+ */
+const BEAT_GAIN = 10;
+const BEAT_MIN = 0.5;
+const BEAT_MAX = 1.3;
 
 /**
  * Envelope follower, asymmetric on purpose: it snaps up on an attack and
@@ -210,7 +224,9 @@ export function useAmbientEnvironment(smoke: Ref<AmbientSceneControls | null>) {
             onsetCooldown--;
         } else if (live && onset > TRANSIENT_THRESHOLD) {
             onsetCooldown = ONSET_REFRACTORY_TICKS;
-            controls?.pulse(Math.min(1.2, onset * 6));
+            controls?.pulse(
+                Math.min(BEAT_MAX, Math.max(BEAT_MIN, onset * BEAT_GAIN)),
+            );
         }
 
         // Slight gamma keeps quiet detail readable without letting a loud

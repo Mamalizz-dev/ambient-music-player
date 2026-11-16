@@ -67,6 +67,8 @@ export default defineNuxtConfig({
     runtimeConfig: {
         // Server-only. Never expose this to the client.
         spotifyClientSecret: "",
+        // Server-only. YouTube Data API key — the only way to list a playlist.
+        youtubeApiKey: "",
         public: {
             // Public by design: required by the Authorization Code + PKCE flow.
             spotifyClientId: "",

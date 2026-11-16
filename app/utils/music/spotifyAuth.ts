@@ -34,7 +34,7 @@ export const SPOTIFY_RESUME_SOURCE_PARAM = "spotify-resume-source";
  * playlists. Without those last two a private playlist still fails after the
  * listener has connected, which reads as the connection itself having failed.
  */
-const SPOTIFY_SCOPES = [
+const REQUIRED_SCOPES = [
     "streaming",
     "user-read-email",
     "user-read-private",
@@ -42,12 +42,16 @@ const SPOTIFY_SCOPES = [
     "user-modify-playback-state",
     "playlist-read-private",
     "playlist-read-collaborative",
-].join(" ");
+];
+
+const SPOTIFY_SCOPES = REQUIRED_SCOPES.join(" ");
 
 interface StoredSession {
     accessToken: string;
     refreshToken?: string;
     expiresAt: number;
+    /** Scopes Spotify actually granted, which is not always what we asked. */
+    scope?: string;
 }
 
 let clientId = "";
@@ -163,9 +167,34 @@ export function syncSpotifySession(): void {
     if (before !== after) notify();
 }
 
+/**
+ * A token carries the scopes it was issued with, for life. So a session
+ * minted before a scope was added can never exercise it — the call just
+ * fails, in a way that reads like the playlist being at fault.
+ *
+ * Sessions from before this check have no record of their scopes, so they
+ * count as stale too: one reconnect is a far better outcome than an
+ * unexplainable refusal.
+ */
+function hasRequiredScopes(session: StoredSession | null): boolean {
+    if (!session) return false;
+    if (!session.scope) return false;
+
+    const granted = new Set(session.scope.split(/\s+/).filter(Boolean));
+    return REQUIRED_SCOPES.every((scope) => granted.has(scope));
+}
+
 export function hasSpotifySession(): boolean {
     const current = readSession();
-    return Boolean(current?.refreshToken || (current && current.expiresAt > Date.now()));
+    if (!current) return false;
+    if (!hasRequiredScopes(current)) return false;
+    return Boolean(current.refreshToken || current.expiresAt > Date.now());
+}
+
+/** True when a session exists but was issued without the scopes we now need. */
+export function hasStaleSpotifyScopes(): boolean {
+    const current = readSession();
+    return Boolean(current) && !hasRequiredScopes(current);
 }
 
 export function clearSpotifySession(): void {
@@ -319,6 +348,7 @@ export async function completeSpotifyAuthorization(
             access_token: string;
             refresh_token?: string;
             expires_in: number;
+            scope?: string;
         }>(TOKEN_ENDPOINT, {
             method: "POST",
             headers: { "Content-Type": "application/x-www-form-urlencoded" },
@@ -335,6 +365,7 @@ export async function completeSpotifyAuthorization(
             accessToken: response.access_token,
             refreshToken: response.refresh_token,
             expiresAt: Date.now() + response.expires_in * 1000,
+            scope: response.scope ?? SPOTIFY_SCOPES,
         });
 
         return { ok: true, returnTo };
@@ -353,6 +384,7 @@ async function refreshAccessToken(): Promise<string | null> {
             access_token: string;
             refresh_token?: string;
             expires_in: number;
+            scope?: string;
         }>(TOKEN_ENDPOINT, {
             method: "POST",
             headers: { "Content-Type": "application/x-www-form-urlencoded" },
@@ -368,6 +400,8 @@ async function refreshAccessToken(): Promise<string | null> {
             // Spotify rotates refresh tokens; keep the old one if it does not.
             refreshToken: response.refresh_token ?? current.refreshToken,
             expiresAt: Date.now() + response.expires_in * 1000,
+            // A refresh cannot add scopes, so the old grant still applies.
+            scope: response.scope ?? current.scope,
         });
 
         return response.access_token;

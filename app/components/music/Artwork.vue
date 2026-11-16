@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import gsap from "gsap";
 import type { MusicTrack } from "#shared/types/music";
+import { attachYouTubeHost, detachYouTubeHost } from "~/utils/music/youtube";
 
 const props = withDefaults(
     defineProps<{
@@ -20,6 +21,24 @@ const frame = useTemplateRef<HTMLDivElement>("frame");
 
 const prefersReducedMotion = useMediaQuery("(prefers-reduced-motion: reduce)");
 
+/*
+ * A YouTube track plays as video, in this slot. YouTube requires the player
+ * to stay visible and forbids drawing over it, so on this path the shading
+ * overlay, the breathing scale and the blurred swap are all switched off,
+ * and the slot never shrinks below the 200px minimum.
+ */
+const isVideo = computed(() => props.track?.provider === "youtube");
+const videoHost = useTemplateRef<HTMLDivElement>("videoHost");
+
+watch(
+    videoHost,
+    (element, previous) => {
+        if (previous) detachYouTubeHost(previous);
+        if (element) attachYouTubeHost(element);
+    },
+    { flush: "post" },
+);
+
 /** What is on screen right now — it lags `props.track` during the swap. */
 const shownTrack = shallowRef<MusicTrack | null>(props.track);
 const isImageLoaded = ref(false);
@@ -35,8 +54,12 @@ const altText = computed(() =>
 
 function swapTo(track: MusicTrack | null): void {
     const element = frame.value;
+    // Changing video is the player's own job, and the player may not be
+    // faded or blurred while it is on screen.
+    const involvesVideo =
+        track?.provider === "youtube" || shownTrack.value?.provider === "youtube";
 
-    if (!element || prefersReducedMotion.value) {
+    if (!element || prefersReducedMotion.value || involvesVideo) {
         shownTrack.value = track;
         isImageLoaded.value = false;
         return;
@@ -74,7 +97,7 @@ function swapTo(track: MusicTrack | null): void {
 
 function syncBreathing(): void {
     if (!breathing) return;
-    if (props.playing && !prefersReducedMotion.value) breathing.play();
+    if (props.playing && !prefersReducedMotion.value && !isVideo.value) breathing.play();
     else breathing.pause(0);
 }
 
@@ -104,8 +127,10 @@ watch(
 );
 watch(() => props.playing, syncBreathing);
 watch(prefersReducedMotion, syncBreathing);
+watch(isVideo, syncBreathing);
 
 onBeforeUnmount(() => {
+    if (videoHost.value) detachYouTubeHost(videoHost.value);
     breathing?.kill();
     context?.revert();
     context = null;
@@ -113,7 +138,11 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-    <div ref="root" class="relative aspect-square w-full">
+    <div
+        ref="root"
+        class="relative aspect-square w-full"
+        :class="isVideo && 'min-w-[200px]'"
+    >
         <div ref="breath" class="relative size-full will-change-transform">
             <!-- Bloom: a blurred copy of the cover, tinted by the live palette. -->
             <div
@@ -140,7 +169,17 @@ onBeforeUnmount(() => {
                 ref="frame"
                 class="relative size-full overflow-hidden rounded-2xl ring-1 ring-white/10 shadow-[0_40px_90px_-30px_rgb(0_0_0/0.9)] will-change-transform"
             >
-                <template v-if="shownTrack?.artworkUrl">
+                <!--
+                    The player. Vue owns this box; the engine owns what is
+                    inside it, because YouTube replaces the node it is given.
+                -->
+                <div
+                    v-if="isVideo"
+                    ref="videoHost"
+                    class="size-full bg-black [&>iframe]:block [&>iframe]:size-full"
+                />
+
+                <template v-else-if="shownTrack?.artworkUrl">
                     <!-- Skeleton underneath: the cover fades in on top of it. -->
                     <div
                         v-show="!isImageLoaded"
@@ -168,7 +207,9 @@ onBeforeUnmount(() => {
                     />
                 </div>
 
+                <!-- Never over a video: nothing may be drawn in front of it. -->
                 <div
+                    v-if="!isVideo"
                     class="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/25 to-transparent"
                 />
             </div>

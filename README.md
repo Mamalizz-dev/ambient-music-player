@@ -53,6 +53,26 @@ Code + PKCE flow requires it — that flow uses no secret.
 If the secret is absent, playlist metadata falls back to the listener's own
 token once they connect Spotify.
 
+## YouTube configuration
+
+YouTube playlist links need a Google API key for the **YouTube Data API v3**.
+The YouTube IFrame Player API can play a known video, but it cannot reliably
+enumerate a playlist or identify videos that prohibit embedding. Playlist
+metadata is therefore fetched server-side.
+
+1. Open the [Google Cloud Console](https://console.cloud.google.com/).
+2. Create or select a project and enable **YouTube Data API v3**.
+3. Go to **APIs & Services → Credentials**, create an API key, and restrict it
+   to YouTube Data API v3 if desired.
+4. Add it to the local `.env` file:
+
+   ```env
+   NUXT_YOUTUBE_API_KEY=your-google-api-key
+   ```
+
+Restart Nuxt after changing `.env`. This key is server-only and is never sent
+to the browser. YouTube playback itself does not require a listener account.
+
 ### Why the loopback IP matters
 
 Spotify rejects `localhost` outright and requires HTTPS everywhere else, so
@@ -305,9 +325,17 @@ contenteditable.
 
 **Spotify**
 
-- In-browser playback requires **Spotify Premium** and an OAuth session. This
-  is the Web Playback SDK's own restriction. Without either, the playlist
-  still loads and renders; the UI says what is missing instead of pretending.
+- **The Web API itself now requires the app owner to have Spotify Premium.**
+  Not just playback — reading a playlist too. A free account gets `403` on
+  every call, including the server-side Client Credentials flow, because the
+  check is on the account that owns the app rather than on the token. There is
+  no code-side workaround; SoundCloud is the path that works without it.
+- In-browser playback additionally requires **Spotify Premium** on the
+  listening account and an OAuth session — the Web Playback SDK's own
+  restriction. Without either, the playlist still loads and renders; the UI
+  says what is missing instead of pretending.
+- Development mode allows five allowlisted listeners and one client id per
+  developer. Every listener must be added under Settings → User Management.
 - Because a Spotify link can never play without a connected account, the URL
   field says so as soon as it recognises one, and the connection is reachable
   from the header at any time — not only from an error. Connecting mid-paste

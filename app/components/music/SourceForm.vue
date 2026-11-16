@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { parseMusicUrl } from "~/utils/music/parseMusicUrl";
 import { MUSIC_PROVIDERS } from "~/utils/music/providers";
+import { prewarmSoundCloud } from "~/utils/music/soundcloud";
+import { prewarmYouTube } from "~/utils/music/youtube";
 
 withDefaults(defineProps<{ autofocus?: boolean }>(), { autofocus: false });
 const emit = defineEmits<{ loaded: [] }>();
@@ -21,8 +23,6 @@ type Requirement = {
     tone: "info" | "ready" | "warning";
     icon: string;
     message: string;
-    /** Only set when there is something the listener can actually do. */
-    connect?: boolean;
 };
 
 /**
@@ -40,7 +40,7 @@ const requirement = computed<Requirement | null>(() => {
         return {
             tone: "ready",
             icon: "i-lucide-check",
-            message: `${provider.label} plays here without signing in.`,
+            message: provider.note ?? `${provider.label} plays here without signing in.`,
         };
     }
 
@@ -72,15 +72,14 @@ const requirement = computed<Requirement | null>(() => {
         tone: "info",
         icon: "i-lucide-lock",
         message: `${provider.label} requires you to sign in before it will play.`,
-        connect: true,
     };
 });
 
 /** The empty-field hint, which must not promise a sign-in that cannot happen. */
 const idleSuffix = computed(() => {
-    if (!spotify.isConfigured.value) return "— SoundCloud only; Spotify isn't configured";
+    if (!spotify.isConfigured.value) return "— Spotify isn't configured here";
     if (spotify.isConnected.value) return "— Spotify connected";
-    return "— Spotify needs a sign-in, SoundCloud doesn't";
+    return "— only Spotify needs a sign-in";
 });
 
 const canSubmit = computed(
@@ -96,19 +95,18 @@ async function submit(): Promise<void> {
     }
 }
 
-/**
- * Signing in leaves the page, so the link has to be handed over first —
- * otherwise coming back means pasting it again.
- */
-async function connect(): Promise<void> {
-    const parsed = parseMusicUrl(url.value);
-    if (parsed) player.rememberPendingSource(parsed.url);
-    await player.connectProvider(parsed?.provider);
-}
-
-// Clearing the field should clear the complaint about it.
-watch(url, () => {
+// Clearing the field should clear the complaint about it, and the sign-in
+// button lives outside this form, so it reads the link from here.
+watch(url, (value) => {
+    player.draftSourceUrl.value = value;
     if (player.loadError.value) player.loadError.value = null;
+
+    // SoundCloud's iframe takes seconds to come up, and nothing about it
+    // depends on which set is wanted — so start it as soon as we know the
+    // provider, not when the button is pressed.
+    const parsed = parseMusicUrl(value);
+    if (parsed?.provider === "soundcloud") prewarmSoundCloud(parsed.url);
+    if (parsed?.provider === "youtube") prewarmYouTube();
 });
 
 onMounted(() => {
@@ -145,8 +143,8 @@ onMounted(() => {
                     autocapitalize="off"
                     spellcheck="false"
                     :autofocus="autofocus"
-                    placeholder="Paste a Spotify or SoundCloud playlist link"
-                    aria-label="Spotify or SoundCloud playlist URL"
+                    placeholder="Paste a Spotify, SoundCloud or YouTube playlist link"
+                    aria-label="Spotify, SoundCloud or YouTube playlist URL"
                     :aria-invalid="Boolean(player.loadError.value)"
                     aria-describedby="playlist-url-help"
                     class="min-w-0 flex-1 bg-transparent px-3 py-3 text-[14px] text-white placeholder:text-white/30 focus:outline-none!"
@@ -204,14 +202,6 @@ onMounted(() => {
                 >
                     Try again
                 </button>
-                <button
-                    v-else-if="player.loadError.value.action === 'connect-spotify'"
-                    type="button"
-                    class="rounded text-white underline underline-offset-4 transition-opacity hover:opacity-70"
-                    @click="connect()"
-                >
-                    Connect Spotify
-                </button>
             </p>
 
             <!--
@@ -231,29 +221,6 @@ onMounted(() => {
             >
                 <UIcon :name="requirement.icon" class="size-4 shrink-0" />
                 <span>{{ requirement.message }}</span>
-
-                <button
-                    v-if="requirement.connect"
-                    type="button"
-                    :disabled="spotify.isConnecting.value"
-                    class="inline-flex items-center gap-1.5 rounded-lg bg-white/10 px-2.5 py-1 text-[12px] font-medium text-white transition-colors duration-200 hover:bg-white/20 disabled:opacity-50"
-                    @click="connect()"
-                >
-                    <UIcon
-                        :name="
-                            spotify.isConnecting.value
-                                ? 'i-lucide-loader-circle'
-                                : 'i-brand-spotify'
-                        "
-                        :class="[
-                            'size-3.5',
-                            spotify.isConnecting.value
-                                ? 'animate-spin'
-                                : 'text-[#1DB954]',
-                        ]"
-                    />
-                    {{ spotify.isConnecting.value ? "Opening Spotify…" : "Connect Spotify" }}
-                </button>
             </p>
 
             <p
@@ -262,7 +229,7 @@ onMounted(() => {
                 key="hint"
                 class="mt-2.5 text-[12.5px] text-white/30"
             >
-                open.spotify.com/playlist/… · soundcloud.com/…/sets/…
+                open.spotify.com/playlist/… · soundcloud.com/…/sets/… · youtube.com/playlist?list=…
                 <span class="text-white/25">{{ idleSuffix }}</span>
             </p>
         </Transition>

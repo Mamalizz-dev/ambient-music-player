@@ -2,6 +2,7 @@ import type { MusicPlaylist, MusicProviderId, ParsedMusicUrl } from "#shared/typ
 import type { PlaybackAdapter } from "~/types/player";
 import { createSoundCloudAdapter, fetchSoundCloudPlaylist } from "~/utils/music/soundcloud";
 import { createSpotifyAdapter, fetchSpotifyPlaylist } from "~/utils/music/spotify";
+import { createYouTubeAdapter, fetchYouTubePlaylist } from "~/utils/music/youtube";
 
 export interface MusicProviderDefinition {
     id: MusicProviderId;
@@ -13,6 +14,8 @@ export interface MusicProviderDefinition {
     createAdapter(): PlaybackAdapter;
     /** True when the listener must authenticate before anything will play. */
     requiresAuth: boolean;
+    /** What the source field says once it recognises a link from here. */
+    note?: string;
 }
 
 export const MUSIC_PROVIDERS: Record<MusicProviderId, MusicProviderDefinition> = {
@@ -33,6 +36,16 @@ export const MUSIC_PROVIDERS: Record<MusicProviderId, MusicProviderDefinition> =
         fetchPlaylist: fetchSoundCloudPlaylist,
         createAdapter: createSoundCloudAdapter,
         requiresAuth: false,
+    },
+    youtube: {
+        id: "youtube",
+        label: "YouTube",
+        badgeClass: "text-red-300",
+        icon: "i-lucide-youtube",
+        fetchPlaylist: fetchYouTubePlaylist,
+        createAdapter: createYouTubeAdapter,
+        requiresAuth: false,
+        note: "No sign-in needed. The video plays where the cover goes.",
     },
 };
 

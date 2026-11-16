@@ -26,6 +26,28 @@ const READY_TIMEOUT_MS = 12_000;
  */
 const STALL_TIMEOUT_MS = 15_000;
 
+/*
+ * The widget returns a set's sounds immediately, but only the first five
+ * carry any detail; the rest arrive as bare ids and fill in over the next
+ * few seconds, unprompted. Measured on a 110-track set: 5 hydrated at 0ms,
+ * 20 by 0.8s, 40 by 1.6s, 80 by 2.0s, all 110 by 2.8s.
+ *
+ * So reading once — or once more after a fixed pause — returns whatever
+ * happened to have landed, which is why a set would come back five tracks
+ * long and a different length on every reload.
+ */
+const HYDRATION_POLL_MS = 150;
+const HYDRATION_TIMEOUT_MS = 15_000;
+/**
+ * Give up once nothing new has arrived for this long.
+ *
+ * Generous on purpose: the total is known from the first read, so this is
+ * only reached when some entries will never hydrate — a deleted track, or
+ * SoundCloud throttling a burst of loads. Being impatient here is what
+ * produces a half-length set.
+ */
+const HYDRATION_STALL_MS = 5_000;
+
 /* ------------------------------------------------------------------ */
 /* Widget API surface                                                  */
 /* ------------------------------------------------------------------ */
@@ -162,6 +184,8 @@ interface EngineState {
 }
 
 let engine: EngineState | null = null;
+/** Guards against two callers racing to build the one widget. */
+let enginePromise: Promise<EngineState> | null = null;
 /** What the widget currently holds — loading it again wastes seconds. */
 let engineUrl: string | null = null;
 /** Guards against overlapping `load()` calls resolving out of order. */
@@ -210,20 +234,43 @@ function once(
     });
 }
 
-async function ensureEngine(initialUrl: string): Promise<EngineState> {
-    if (engine) return engine;
+function ensureEngine(initialUrl: string): Promise<EngineState> {
+    if (engine) return Promise.resolve(engine);
 
-    const factory = await loadWidgetApi();
-    const iframe = createHost(initialUrl);
-    const widget = factory(iframe);
-    const events = factory.Events;
+    enginePromise ??= (async () => {
+        const factory = await loadWidgetApi();
+        const iframe = createHost(initialUrl);
+        const widget = factory(iframe);
+        const events = factory.Events;
 
-    await once(widget, events.READY!, READY_TIMEOUT_MS);
+        await once(widget, events.READY!, READY_TIMEOUT_MS);
 
-    engine = { iframe, widget, events };
-    // The iframe was created with this URL, so it is already loaded.
-    engineUrl = initialUrl;
-    return engine;
+        engine = { iframe, widget, events };
+        // The iframe was created with this URL, so it is already loaded.
+        engineUrl = initialUrl;
+        return engine;
+    })().catch((error) => {
+        enginePromise = null;
+        throw error;
+    });
+
+    return enginePromise;
+}
+
+/**
+ * Starts building the widget before anyone asks for a playlist.
+ *
+ * Booting the iframe is the slowest part of a SoundCloud load — measured at
+ * 5.4s of an 8.3s total, against 2.5s for reading the set. Beginning it the
+ * moment a SoundCloud link is recognised hides that behind the time it takes
+ * someone to reach for the button.
+ */
+export function prewarmSoundCloud(url: string): void {
+    if (engine || enginePromise) return;
+    void ensureEngine(url).catch(() => {
+        // A failed prewarm is not an error anyone asked about; the real
+        // load will surface it.
+    });
 }
 
 function loadIntoWidget(
@@ -272,6 +319,54 @@ function readSounds(state: EngineState): Promise<SoundCloudSound[]> {
     });
 }
 
+const delay = (ms: number) =>
+    new Promise((resolve) => window.setTimeout(resolve, ms));
+
+function hydratedCount(sounds: SoundCloudSound[]): number {
+    return sounds.reduce((total, sound) => total + (sound.title ? 1 : 0), 0);
+}
+
+/**
+ * Polls until every sound has its detail, rather than guessing at a delay.
+ *
+ * Returns early the moment the set is complete, so a small set costs one
+ * read. A set where some entries never hydrate — deleted or region-locked
+ * tracks — ends on the stall timer instead of burning the full timeout.
+ */
+async function readHydratedSounds(
+    state: EngineState,
+): Promise<SoundCloudSound[]> {
+    let best = await readSounds(state);
+    let bestHydrated = hydratedCount(best);
+
+    if (best.length && bestHydrated === best.length) return best;
+
+    const startedAt = performance.now();
+    let lastProgressAt = startedAt;
+
+    while (performance.now() - startedAt < HYDRATION_TIMEOUT_MS) {
+        await delay(HYDRATION_POLL_MS);
+
+        const sounds = await readSounds(state);
+        const hydrated = hydratedCount(sounds);
+
+        // Keep whichever read is furthest along; the widget never goes back,
+        // but a read can race a reload and come back short.
+        if (sounds.length > best.length || hydrated > bestHydrated) {
+            best = sounds;
+            bestHydrated = hydrated;
+            lastProgressAt = performance.now();
+        }
+
+        // `best.length` is the real size of the set from the first read, so
+        // this is a true completion check, not a guess at one.
+        if (best.length && bestHydrated === best.length) break;
+        if (performance.now() - lastProgressAt > HYDRATION_STALL_MS) break;
+    }
+
+    return best;
+}
+
 /* ------------------------------------------------------------------ */
 /* Metadata provider                                                   */
 /* ------------------------------------------------------------------ */
@@ -307,14 +402,7 @@ export async function fetchSoundCloudPlaylist(
         };
     }
 
-    let sounds = await readSounds(state);
-
-    // Large sets hydrate in batches — give the widget one chance to catch up.
-    if (sounds.some((sound) => !sound.title)) {
-        await new Promise((resolve) => window.setTimeout(resolve, 900));
-        const second = await readSounds(state);
-        if (second.length >= sounds.length) sounds = second;
-    }
+    const sounds = await readHydratedSounds(state);
 
     const tracks = sounds
         .map(normalizeSound)

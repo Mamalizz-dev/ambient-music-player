@@ -16,31 +16,25 @@ const connection = computed(() => {
     if (spotify.isConnected.value) {
         return {
             tone: "connected" as const,
-            note: "Spotify connected. SoundCloud needs no sign-in.",
+            note: "Spotify connected. SoundCloud and YouTube need no sign-in.",
         };
     }
     if (spotify.blockedReason.value) {
         return { tone: "blocked" as const, note: spotify.blockedReason.value };
     }
-    // Missing client id included: the button stays, and leads to the fix.
+    if (!spotify.isConfigured.value) {
+        return {
+            tone: "muted" as const,
+            note: "SoundCloud and YouTube work right away, with no sign-in at all.",
+        };
+    }
     return {
         tone: "action" as const,
-        note: spotify.isConfigured.value
-            ? "Spotify won't play anything until you do. SoundCloud works right away."
-            : "SoundCloud works right away, with no sign-in at all.",
+        note: spotify.needsReauthorization.value
+            ? "Your sign-in predates permissions the app now needs. Connect again to grant them."
+            : "Spotify won't play anything until you do. SoundCloud and YouTube work right away.",
     };
 });
-
-/** Shown in place of signing in when there is no client id to sign in with. */
-const showSetup = ref(false);
-
-async function onConnect(): Promise<void> {
-    if (!spotify.isConfigured.value) {
-        showSetup.value = !showSetup.value;
-        return;
-    }
-    await player.connectProvider("spotify");
-}
 
 let context: gsap.Context | null = null;
 
@@ -98,7 +92,7 @@ onBeforeUnmount(() => {
                 data-enter
                 class="mx-auto mt-5 max-w-[30rem] text-[15px] leading-relaxed text-balance text-white/50"
             >
-                Paste a Spotify or SoundCloud playlist and let the environment
+                Paste a Spotify, SoundCloud or YouTube playlist and let the environment
                 evolve with your music.
             </p>
 
@@ -122,11 +116,8 @@ onBeforeUnmount(() => {
                         v-if="connection.tone === 'action'"
                         type="button"
                         :disabled="spotify.isConnecting.value"
-                        :aria-expanded="
-                            spotify.isConfigured.value ? undefined : showSetup
-                        "
                         class="surface inline-flex items-center gap-2.5 rounded-xl border border-white/10 px-4 py-2.5 text-[13.5px] font-medium text-white transition-[border-color,background-color,transform] duration-200 hover:border-white/25 hover:bg-white/[0.06] active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-50"
-                        @click="onConnect()"
+                        @click="player.connectProvider('spotify')"
                     >
                         <UIcon
                             :name="
@@ -144,7 +135,9 @@ onBeforeUnmount(() => {
                         {{
                             spotify.isConnecting.value
                                 ? "Opening Spotify…"
-                                : "Connect Spotify"
+                                : spotify.needsReauthorization.value
+                                  ? "Reconnect Spotify"
+                                  : "Connect Spotify"
                         }}
                     </button>
 
@@ -159,19 +152,6 @@ onBeforeUnmount(() => {
                         {{ connection.note }}
                     </p>
 
-                    <Transition
-                        enter-active-class="transition duration-300 ease-[var(--ease-out-soft)]"
-                        enter-from-class="opacity-0 -translate-y-1"
-                        leave-active-class="transition duration-150"
-                        leave-to-class="opacity-0"
-                    >
-                        <div
-                            v-if="showSetup && !spotify.isConfigured.value"
-                            class="surface mt-1 w-full max-w-[26rem] rounded-xl border border-white/10 p-3.5"
-                        >
-                            <MusicSpotifySetup />
-                        </div>
-                    </Transition>
                 </div>
             </Transition>
 
@@ -182,6 +162,8 @@ onBeforeUnmount(() => {
                 <span>Spotify</span>
                 <span class="size-0.5 rounded-full bg-white/25" />
                 <span>SoundCloud</span>
+                <span class="size-0.5 rounded-full bg-white/25" />
+                <span>YouTube</span>
             </p>
         </div>
     </div>

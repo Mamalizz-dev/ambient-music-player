@@ -1,9 +1,14 @@
 <script setup lang="ts">
 import gsap from "gsap";
 
-const props = withDefaults(defineProps<{ centered?: boolean }>(), {
-    centered: false,
-});
+const props = withDefaults(
+    defineProps<{
+        centered?: boolean;
+        /** Zen with a video: the player stays, everything around it goes. */
+        videoOnly?: boolean;
+    }>(),
+    { centered: false, videoOnly: false },
+);
 
 const player = useMusicPlayer();
 const prefersReducedMotion = useMediaQuery("(prefers-reduced-motion: reduce)");
@@ -75,7 +80,13 @@ onBeforeUnmount(() => {
             "
         />
 
-        <div ref="meta" data-flip="meta" class="min-w-0" :class="centered && 'w-full'">
+        <div
+            v-show="!videoOnly"
+            ref="meta"
+            data-flip="meta"
+            class="min-w-0"
+            :class="centered && 'w-full'"
+        >
             <p
                 data-meta-line
                 class="flex items-center gap-2 text-[11px] font-medium tracking-[0.18em] text-white/35 uppercase"
@@ -128,6 +139,9 @@ onBeforeUnmount(() => {
             </div>
         </div>
 
-        <MusicProviderNotice :class="centered && 'max-w-xl text-left'" />
+        <MusicProviderNotice
+            v-if="!videoOnly"
+            :class="centered && 'max-w-xl text-left'"
+        />
     </section>
 </template>

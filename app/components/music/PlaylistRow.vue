@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import type { MusicTrack } from "#shared/types/music";
 import { formatDuration } from "~/utils/format";
+import { MUSIC_PROVIDERS } from "~/utils/music/providers";
 
 const props = defineProps<{
     track: MusicTrack;
@@ -124,7 +125,7 @@ const actionLabel = computed(() => {
                 target="_blank"
                 rel="noopener noreferrer"
                 class="absolute right-0 rounded p-1 text-white/45 opacity-0 transition-opacity group-hover:opacity-100 hover:text-white focus-visible:opacity-100"
-                :aria-label="`Open ${track.title} on ${track.provider === 'spotify' ? 'Spotify' : 'SoundCloud'}`"
+                :aria-label="`Open ${track.title} on ${MUSIC_PROVIDERS[track.provider].label}`"
             >
                 <UIcon name="i-lucide-arrow-up-right" class="size-4" />
             </a>

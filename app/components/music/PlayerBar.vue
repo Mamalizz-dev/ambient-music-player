@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { MUSIC_PROVIDERS } from "~/utils/music/providers";
+
 const player = useMusicPlayer();
 
 /**
@@ -133,7 +135,7 @@ function scrollToPlaylist(): void {
                             target="_blank"
                             rel="noopener noreferrer"
                             class="inline-flex size-8 items-center justify-center rounded-lg text-white/45 transition-colors hover:bg-white/8 hover:text-white"
-                            :aria-label="`Open this track on ${track.provider === 'spotify' ? 'Spotify' : 'SoundCloud'}`"
+                            :aria-label="`Open this track on ${MUSIC_PROVIDERS[track.provider].label}`"
                         >
                             <UIcon
                                 name="i-lucide-external-link"

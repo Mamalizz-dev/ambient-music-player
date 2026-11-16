@@ -20,6 +20,19 @@ const hasPlaylist = computed(
     () => Boolean(player.playlist.value) || player.isPlaylistLoading.value,
 );
 
+/*
+ * A YouTube video plays inside the hero's cover slot, and YouTube forbids a
+ * player that is not on screen. So with a YouTube playlist, zen keeps the
+ * hero — as the video alone, centred like cinema — instead of removing it,
+ * which would either stop the music or break those terms. The hero is the
+ * same element throughout, so the iframe is never reparented or reloaded.
+ */
+const heroHostsVideo = computed(() => player.provider.value === "youtube");
+const showHero = computed(() => !view.isZen.value || heroHostsVideo.value);
+const isHeroCentered = computed(
+    () => view.isCinema.value || (view.isZen.value && heroHostsVideo.value),
+);
+
 /* ------------------------------------------------------------------ */
 /* Cinema transition                                                   */
 /* ------------------------------------------------------------------ */
@@ -33,7 +46,7 @@ let playlistRect: DOMRect | null = null;
 // see. Reading these from a leave hook would be too late: the grid has
 // already become a single centred column by then.
 watch(
-    () => view.isCinema.value,
+    () => isHeroCentered.value,
     (entering) => {
         if (prefersReducedMotion.value) return;
         flipState = Flip.getState("[data-flip]");
@@ -45,7 +58,7 @@ watch(
 );
 
 watch(
-    () => view.isCinema.value,
+    () => isHeroCentered.value,
     async () => {
         const state = flipState;
         flipState = null;
@@ -232,7 +245,6 @@ useHead({
                                 next
                             </p>
 
-                            <MusicAccountControls />
                             <MusicViewControls />
                         </div>
                     </header>
@@ -248,10 +260,11 @@ useHead({
                 >
                     <Transition :css="false" @enter="fadeIn" @leave="fadeOut">
                         <MusicNowPlaying
-                            v-if="!view.isZen.value"
-                            :centered="view.isCinema.value"
+                            v-if="showHero"
+                            :centered="isHeroCentered"
+                            :video-only="view.isZen.value"
                             :class="
-                                view.isCinema.value
+                                isHeroCentered
                                     ? 'w-full max-w-2xl'
                                     : 'lg:self-center'
                             "

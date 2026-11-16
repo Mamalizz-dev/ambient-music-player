@@ -13,7 +13,16 @@ function choose(id: (typeof scenes)[number]["id"]): void {
 </script>
 
 <template>
-    <UPopover v-model:open="open" :content="{ align: 'end', sideOffset: 10 }">
+    <!--
+        Nuxt UI draws its own panel (bg, ring, shadow) behind the content.
+        Ours is a glass panel, so without this there are two stacked
+        surfaces and the default one shows around the edge of the glass.
+    -->
+    <UPopover
+        v-model:open="open"
+        :content="{ align: 'end', sideOffset: 10 }"
+        :ui="{ content: 'bg-transparent shadow-none ring-0 rounded-xl' }"
+    >
         <UiIconButton
             icon="i-lucide-sparkles"
             :label="`Background: ${current.label}`"

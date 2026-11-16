@@ -10,7 +10,11 @@ import type {
     ProviderStatus,
     RepeatMode,
 } from "~/types/player";
-import { parseMusicUrl, guessProviderLabel } from "~/utils/music/parseMusicUrl";
+import {
+    explainUnsupportedUrl,
+    guessProviderLabel,
+    parseMusicUrl,
+} from "~/utils/music/parseMusicUrl";
 import { getProvider } from "~/utils/music/providers";
 import { prefetchArtworkPalette } from "~/utils/music/artworkPalette";
 import { configureSpotifyAuth, hasSpotifySession } from "~/utils/music/spotifyAuth";
@@ -98,6 +102,15 @@ export function useMusicPlayer() {
         "spotify:connecting",
         () => false,
     );
+
+    /**
+     * Whatever is currently typed in the source field.
+     *
+     * Signing in navigates the page away, and the one button that does it
+     * lives outside the form — so the link has to be reachable from here or
+     * it is lost on the way to Spotify.
+     */
+    const draftSourceUrl = useState<string>("mp:draft-url", () => "");
 
     /* ---------------------------------------------------------------- */
     /* Derived                                                           */
@@ -395,7 +408,12 @@ export function useMusicPlayer() {
         if (changed) trackChangeTick.value++;
         prefetchNeighbourArtwork();
 
-        if (!autoplay) return;
+        if (!autoplay) {
+            // A provider with something to show before playback — YouTube's
+            // poster frame — shows it now. The rest have nothing to do.
+            adapterFor(track.provider).cue?.(track);
+            return;
+        }
 
         const adapter = adapterFor(track.provider);
         active.active = adapter;
@@ -535,11 +553,21 @@ export function useMusicPlayer() {
         const parsed = parseMusicUrl(rawUrl);
         if (!parsed) {
             const label = guessProviderLabel(rawUrl);
+            // A link from a provider we do support is the wrong *kind* of
+            // link, not an unsupported service — saying "isn't supported"
+            // there sends the listener off to find another app.
+            const supported =
+                label === "Spotify" || label === "SoundCloud" || label === "YouTube";
+
             loadError.value = {
-                code: label ? "unsupported-provider" : "invalid-url",
-                message: label
-                    ? `${label} isn't supported yet — paste a Spotify or SoundCloud playlist link.`
-                    : "That doesn't look like a Spotify or SoundCloud playlist link.",
+                code: label && !supported ? "unsupported-provider" : "invalid-url",
+                message:
+                    explainUnsupportedUrl(rawUrl) ??
+                    (label && !supported
+                        ? `${label} isn't supported yet — paste a Spotify, SoundCloud or YouTube playlist link.`
+                        : label
+                          ? `That doesn't look like a ${label} playlist link.`
+                          : "That doesn't look like a Spotify, SoundCloud or YouTube playlist link."),
             };
             return false;
         }
@@ -673,6 +701,10 @@ export function useMusicPlayer() {
         const adapter = adapterFor(id);
         if (!adapter.connect) return;
 
+        // Hand over the half-finished errand before the page leaves.
+        const draft = parseMusicUrl(draftSourceUrl.value);
+        if (draft) writePendingSource(draft.url);
+
         isConnectingProvider.value = true;
 
         try {
@@ -700,14 +732,6 @@ export function useMusicPlayer() {
         const id = target ?? activeProvider.value;
         if (!id) return;
         adapterFor(id).disconnect?.();
-    }
-
-    /**
-     * Hands over a link before a sign-in navigates the page away, so that
-     * coming back resumes it instead of greeting them with an empty field.
-     */
-    function rememberPendingSource(url: string): void {
-        writePendingSource(url);
     }
 
     /* ---------------------------------------------------------------- */
@@ -759,7 +783,7 @@ export function useMusicPlayer() {
         cycleRepeat,
         connectProvider,
         disconnectProvider,
-        rememberPendingSource,
+        draftSourceUrl,
 
         // escape hatch for rAF consumers — never reactive
         getPositionMs,

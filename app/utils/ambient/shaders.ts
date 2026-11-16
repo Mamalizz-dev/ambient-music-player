@@ -294,8 +294,10 @@ const NEURAL_FRAGMENT = /* glsl */ `
       toFocus.x *= ratio;
 
       float d = clamp(length(toFocus), 0.0, 1.0);
+      // The beat is the dominant term here, not a garnish on top of the
+      // base motion: it is what makes the filaments thicken on a hit.
       float p = 0.5 * pow(1.0 - d, 2.0)
-              * (0.3 + uTurbulence * 0.55 + uBeat * 0.95);
+              * (0.25 + uTurbulence * 0.45 + uBeat * 1.7);
 
       float n = neuroShape(uv, uTime, p);
 
@@ -336,11 +338,14 @@ export const NEURAL_SCENE: WebglSceneDefinition = {
     },
 
     updateUniforms(uniforms, state) {
-        // The shared clock advances at the rate the smoke wants, which leaves
-        // this pattern almost frozen — its bands need to sweep across the
-        // screen to read as filaments rather than as stains. Scaling here
-        // keeps the clock beat-reactive: it still slows when playback does.
-        uniforms.uTime!.value = state.time * 5;
+        /*
+         * This pattern needs a faster clock than the smoke to read as
+         * filaments rather than stains — but 5x outran everything else in
+         * the scene, so the base scroll swamped the beat and the whole thing
+         * looked like it was ignoring the music. 2.2x still sweeps, and
+         * leaves the modulation visible against it.
+         */
+        uniforms.uTime!.value = state.time * 2.2;
         uniforms.uTurbulence!.value = state.turbulence;
         uniforms.uBeat!.value = state.beat;
         // The neural field only lights where its accumulation clears a hard

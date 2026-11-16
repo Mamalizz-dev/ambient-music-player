@@ -64,8 +64,17 @@ export interface AmbientSceneControls {
     setVariant(id: WebglSceneId): void;
 }
 
-/* Spring constants, tuned by feel rather than derived. */
-const SPEED_SPRING = 0.045;
+/* Spring constants. Speed was measured; the rest are by feel. */
+/*
+ * Simulated against a 120bpm pulse train through this exact integrator: at
+ * 0.045 a beat moved the velocity by 21% on a typical track — present in the
+ * numbers, invisible on screen. The spring was simply too slow to follow an
+ * impulse that decays inside 200ms, so the beat was filtered out before it
+ * ever became motion. At 0.16 the same beat swings velocity 42–51%, and the
+ * *mean* speed is unchanged: the scene breathes rather than just running
+ * faster.
+ */
+const SPEED_SPRING = 0.16;
 const SPEED_DAMPING = 0.86;
 const INTENSITY_SPRING = 0.05;
 const INTENSITY_DAMPING = 0.84;
@@ -408,7 +417,15 @@ export function useAmbientField(
 
             step();
 
-            shaderTime += 0.016 * speed;
+            /*
+             * Real elapsed time, not a fixed 1/60. The tier ladder caps
+             * weaker devices at 30 or 24fps, and a per-frame constant made
+             * the whole scene run at half or a third of the intended rate
+             * there — slower motion on exactly the devices already
+             * struggling. Clamped so returning to a background tab does not
+             * jump the pattern forwards.
+             */
+            shaderTime += (Math.min(elapsed, 50) / 1000) * speed;
             const uniforms = material.uniforms;
 
             WEBGL_SCENES[sceneId].updateUniforms(uniforms, {

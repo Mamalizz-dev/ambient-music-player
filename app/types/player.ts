@@ -90,6 +90,13 @@ export interface PlaybackAdapter {
     /** Load a track and begin playback. */
     load(track: MusicTrack): Promise<void>;
 
+    /**
+     * Shows a track without starting it. Optional: only a provider with
+     * something to show before playback — YouTube's poster frame — has a
+     * reason to implement it.
+     */
+    cue?(track: MusicTrack): void;
+
     play(): Promise<void>;
     pause(): Promise<void>;
     seek(positionMs: number): Promise<void>;

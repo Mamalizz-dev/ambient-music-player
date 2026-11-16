@@ -9,6 +9,26 @@ const SOUNDCLOUD_HOSTS = new Set([
     "on.soundcloud.com",
 ]);
 
+const YOUTUBE_HOSTS = new Set([
+    "youtube.com",
+    "www.youtube.com",
+    "m.youtube.com",
+    "music.youtube.com",
+    "youtu.be",
+    "www.youtube-nocookie.com",
+]);
+const YOUTUBE_LIST_ID = /^[A-Za-z0-9_-]{10,64}$/;
+/** Liked videos, Watch later, and YouTube Music likes — private by design. */
+const YOUTUBE_PRIVATE_LISTS = new Set(["LL", "WL", "LM"]);
+
+/**
+ * Mixes (`RD…`) are generated for each listener and no app can read them.
+ * `RDCLAK…` is the exception: YouTube Music's public, editorial lists.
+ */
+function isYouTubeMix(list: string): boolean {
+    return list.startsWith("RD") && !list.startsWith("RDCLAK");
+}
+
 /** Reserved SoundCloud path segments that are never a user profile. */
 const SOUNDCLOUD_RESERVED = new Set([
     "discover",
@@ -90,6 +110,22 @@ function parseSoundCloud(url: URL): ParsedMusicUrl | null {
     };
 }
 
+function parseYouTube(url: URL): ParsedMusicUrl | null {
+    if (!YOUTUBE_HOSTS.has(url.hostname.toLowerCase())) return null;
+
+    // Every shape — /playlist, /watch with a list, youtu.be, music.* —
+    // carries the playlist in `list`, so that is the only thing read.
+    const list = url.searchParams.get("list");
+    if (!list || !YOUTUBE_LIST_ID.test(list) || isYouTubeMix(list)) return null;
+
+    return {
+        provider: "youtube",
+        kind: "playlist",
+        id: list,
+        url: `https://www.youtube.com/playlist?list=${list}`,
+    };
+}
+
 /**
  * Detects the provider from a pasted URL. Returns null for anything we
  * cannot play — the caller turns that into inline copy.
@@ -97,7 +133,28 @@ function parseSoundCloud(url: URL): ParsedMusicUrl | null {
 export function parseMusicUrl(raw: string): ParsedMusicUrl | null {
     const url = toUrl(raw);
     if (!url) return null;
-    return parseSpotify(url) ?? parseSoundCloud(url);
+    return parseSpotify(url) ?? parseSoundCloud(url) ?? parseYouTube(url);
+}
+
+/**
+ * Why a recognisable link cannot be used, where "that doesn't look like a
+ * playlist" would leave the listener guessing at what they did wrong.
+ */
+export function explainUnsupportedUrl(raw: string): string | null {
+    const url = toUrl(raw);
+    if (!url || !YOUTUBE_HOSTS.has(url.hostname.toLowerCase())) return null;
+
+    const list = url.searchParams.get("list");
+    if (!list) {
+        return "That's a single YouTube video — paste a playlist link instead (it has list= in it).";
+    }
+    if (YOUTUBE_PRIVATE_LISTS.has(list)) {
+        return "Liked videos and Watch later are private to your account, so no app can read them.";
+    }
+    if (isYouTubeMix(list)) {
+        return "YouTube mixes are made for each listener and can't be read by other apps — save it as a playlist and paste that.";
+    }
+    return null;
 }
 
 /** Best-effort provider guess used purely to tailor the error message. */

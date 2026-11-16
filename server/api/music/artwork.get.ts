@@ -10,6 +10,7 @@ const ALLOWED_HOST_SUFFIXES = [
     ".scdn.co",
     ".spotifycdn.com",
     ".sndcdn.com",
+    ".ytimg.com",
 ] as const;
 
 const ALLOWED_CONTENT_TYPES = [

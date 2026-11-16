@@ -6,7 +6,7 @@
  * only ever sees the shapes in this file.
  */
 
-export type MusicProviderId = "spotify" | "soundcloud";
+export type MusicProviderId = "spotify" | "soundcloud" | "youtube";
 
 /** What a pasted URL turned out to point at. */
 export type MusicResourceKind = "playlist" | "album";

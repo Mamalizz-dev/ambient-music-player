@@ -4,6 +4,7 @@ import {
     describeRedirectProblem,
     getRedirectUri,
     hasSpotifySession,
+    hasStaleSpotifyScopes,
     onSpotifySessionChange,
     syncSpotifySession,
 } from "~/utils/music/spotifyAuth";
@@ -42,13 +43,22 @@ export function useSpotifyAccount() {
      */
     const redirectUri = useState<string>("spotify:redirect-uri", () => "");
 
+    /**
+     * A session exists, but was granted before permissions the app now needs.
+     * Reconnecting is the only fix, so the UI has to say so — otherwise it
+     * shows "Connect Spotify" to someone who just did.
+     */
+    const needsReauthorization = useState<boolean>("spotify:stale", () => false);
+
     if (import.meta.client) {
         onMounted(() => {
             isConnected.value = hasSpotifySession();
+            needsReauthorization.value = hasStaleSpotifyScopes();
             redirectUri.value = getRedirectUri();
             isReady.value = true;
             const stop = onSpotifySessionChange((connected) => {
                 isConnected.value = connected;
+                needsReauthorization.value = hasStaleSpotifyScopes();
             });
             onBeforeUnmount(stop);
         });
@@ -99,6 +109,7 @@ export function useSpotifyAccount() {
         isConnecting,
         isReady,
         redirectUri,
+        needsReauthorization,
         blockedReason,
         error,
         connect,

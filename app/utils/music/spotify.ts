@@ -23,6 +23,7 @@ import type {
     PlaybackAdapterEvents,
     PlayerError,
 } from "~/types/player";
+import { currentMarket } from "~/utils/music/market";
 import { peekPendingSource } from "~/utils/music/pendingSource";
 import {
     beginSpotifyAuthorization,
@@ -41,13 +42,6 @@ const PAGE_SIZE = 50;
 /* ------------------------------------------------------------------ */
 /* Metadata                                                            */
 /* ------------------------------------------------------------------ */
-
-/** The listener's market, so `is_playable` reflects reality. */
-function currentMarket(): string | undefined {
-    const locale = navigator.languages?.[0] ?? navigator.language;
-    const region = locale?.split("-")[1];
-    return region && /^[A-Za-z]{2}$/.test(region) ? region.toUpperCase() : undefined;
-}
 
 function authorizedFetch<T>(path: string, token: string, query?: Record<string, unknown>) {
     return $fetch<T>(`${API}${path}`, {
@@ -174,10 +168,16 @@ function toPlayerError(error: unknown): PlayerError {
 
         case "forbidden":
         case 403:
+            /*
+             * Spotify now gates the Web API on the *app owner's* account
+             * holding Premium — not just playback, reading too — and a
+             * development-mode app additionally has to list each listener.
+             * Both arrive as a bare 403, so the copy has to name both.
+             */
             return {
                 code: "forbidden",
                 message: withReason(
-                    "Spotify refused that playlist. If this app is still in development mode, the listening account has to be added to it under Settings → User Management.",
+                    "Spotify refused this request. Their Web API requires the account that owns this app to have Spotify Premium, and in development mode every listener must be added to the app as well.",
                     reason,
                 ),
             };
