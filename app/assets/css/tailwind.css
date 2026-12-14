@@ -20,7 +20,7 @@
 /* ---------------------------------------------------------------------------
    Ambient palette.
 
-   These are plain RGB triplets so they can be composed with alpha
+   These are plain RGB triplets  so they can be composed with alpha
    (`rgb(var(--ambient-primary) / 0.4)`) and tweened numerically by GSAP.
    They are written from JS on every track  change — never via Tailwind classes.
    -------------------------------------------------------------------------*/
