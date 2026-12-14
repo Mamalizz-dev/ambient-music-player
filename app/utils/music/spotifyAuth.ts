@@ -279,6 +279,13 @@ export async function beginSpotifyAuthorization(
         code_challenge: await deriveChallenge(verifier),
         scope: SPOTIFY_SCOPES,
         state,
+        /*
+         * Without this, Spotify silently approves whichever account is
+         * signed in on spotify.com, so after disconnecting there is no way
+         * to pick another one. The dialog names the account and offers
+         * "Not you?" to switch.
+         */
+        show_dialog: "true",
     });
 
     window.location.assign(`${AUTHORIZE_ENDPOINT}?${params.toString()}`);
