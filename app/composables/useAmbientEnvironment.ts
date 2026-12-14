@@ -16,13 +16,17 @@ import { toRgbTriplet, type Rgb } from "~/utils/color";
 /**
  * Turns "what is playing" into "what the room looks like".
  *
- * Two signals drive it:
+ * Colour is extracted from the artwork once per track and tweened. Movement
+ * comes from the best signal available, in this order:
  *
- *  - colour, extracted from the artwork once per track and tweened;
- *  - loudness, read from the provider's own published amplitude envelope at
- *    the playhead. That is real audio data, so the scene genuinely swells on
- *    a chorus and drops out in a breakdown. Providers without an envelope
- *    fall back to playback state.
+ *  1. **live listening** — the tab's own sound, analysed as it plays (see
+ *     `useLiveAudio`). Beats land on the beat, and bass, mids and treble
+ *     keep the scene moving between them. Any provider, once the listener
+ *     has shared the tab;
+ *  2. **the published envelope** — SoundCloud's amplitude summary, read at
+ *     the playhead. Real data, so the scene swells on a chorus and drops out
+ *     in a breakdown, but coarse: one sample per tenth of a second or so;
+ *  3. **playback state**, when there is nothing to hear.
  *
  * Colours are published as CSS custom properties — never Tailwind classes —
  * and the only animated property downstream is `opacity`, which the
@@ -69,10 +73,27 @@ const RELEASE = 0.12;
 /** The slow term. Drives brightness and shape, so it must never be spiky. */
 const SUSTAIN_SMOOTHING = 0.07;
 /**
- * Read slightly ahead of the playhead. Both followers lag by roughly their
- * own time constant, and this puts the response back on the beat.
+ * Read slightly ahead of the playhead, so the response lands on the beat.
+ *
+ * This was 120ms while a pulse took ~100ms to peak in the scene. The scene
+ * now peaks within a frame of a pulse, so most of that lead would put every
+ * hit ahead of the music it belongs to — and a flash before the sound reads
+ * as wrong far sooner than one just after it. What remains covers the
+ * followers' own lag.
  */
-const LOOKAHEAD_MS = 120;
+const LOOKAHEAD_MS = 40;
+
+/**
+ * Live beats → pulse strength. A kick gets the full range; any other onset
+ * is scaled down, and the faintest non-kick ones — in practice hi-hats in a
+ * sparse passage — are let go. A breakdown of nothing but hats otherwise
+ * kept the scene twitching two or three times a second.
+ */
+const LIVE_ACCENT_WEIGHT = 0.7;
+const LIVE_MIN_ACCENT = 0.4;
+
+/** Which signal is driving the scene this tick. */
+type EnergySource = "live" | "envelope" | "playback";
 
 interface TweenChannels {
     pr: number;
@@ -109,7 +130,7 @@ function channelsFrom(palette: AmbientPalette): TweenChannels {
 export function useAmbientEnvironment(smoke: Ref<AmbientSceneControls | null>) {
     /** The palette currently on screen — used for artwork glow and accents. */
     const palette = shallowRef<AmbientPalette>(FALLBACK_PALETTE);
-    /** True when the current track exposes a real amplitude envelope. */
+    /** True when the scene follows real audio: live listening or an envelope. */
     const hasEnergySignal = ref(false);
 
     // The whole system writes to `document` and drives a GSAP ticker, so it
@@ -118,6 +139,7 @@ export function useAmbientEnvironment(smoke: Ref<AmbientSceneControls | null>) {
     if (!import.meta.client) return { palette, hasEnergySignal };
 
     const player = useMusicPlayer();
+    const live = useLiveAudio();
     const prefersReducedMotion = useMediaQuery("(prefers-reduced-motion: reduce)");
 
     const channels = channelsFrom(FALLBACK_PALETTE);
@@ -196,18 +218,31 @@ export function useAmbientEnvironment(smoke: Ref<AmbientSceneControls | null>) {
         return player.isPlaying.value ? 0.55 : 0.28;
     }
 
+    function energySource(): EnergySource {
+        if (!player.isPlaying.value) return "playback";
+        // Listening but hearing nothing — muted, or the share carried no
+        // sound — is not a signal, and would hold the scene at silence.
+        if (live.isListening.value && live.isHearing.value) return "live";
+        if (envelope && player.durationMs.value > 0) return "envelope";
+        return "playback";
+    }
+
     function tickEnergy(): void {
         const controls = smoke.value;
-        const duration = player.durationMs.value;
-        const live = Boolean(envelope) && player.isPlaying.value && duration > 0;
+        const source = energySource();
 
         let level: number;
 
-        if (live) {
+        if (source === "live") {
+            // Beats and tone arrive on their own, at display rate, through
+            // the subscriptions below. Only the slow loudness comes through
+            // this loop, into the same followers the envelope uses.
+            level = live.readFrame()?.level ?? idleEnergy();
+        } else if (source === "envelope") {
             // Real data: the provider's own amplitude envelope, read at the
             // playhead. `getPositionMs()` is the non-reactive playhead, so
             // this never triggers a render.
-            const at = (player.getPositionMs() + LOOKAHEAD_MS) / duration;
+            const at = (player.getPositionMs() + LOOKAHEAD_MS) / player.durationMs.value;
             level = sampleEnvelope(envelope!, at);
         } else {
             level = idleEnergy();
@@ -222,7 +257,7 @@ export function useAmbientEnvironment(smoke: Ref<AmbientSceneControls | null>) {
 
         if (onsetCooldown > 0) {
             onsetCooldown--;
-        } else if (live && onset > TRANSIENT_THRESHOLD) {
+        } else if (source === "envelope" && onset > TRANSIENT_THRESHOLD) {
             onsetCooldown = ONSET_REFRACTORY_TICKS;
             controls?.pulse(
                 Math.min(BEAT_MAX, Math.max(BEAT_MIN, onset * BEAT_GAIN)),
@@ -269,12 +304,16 @@ export function useAmbientEnvironment(smoke: Ref<AmbientSceneControls | null>) {
         { immediate: true },
     );
 
+    function refreshSignal(): void {
+        hasEnergySignal.value = Boolean(envelope) || live.isListening.value;
+    }
+
     watch(
         () => player.currentTrack.value?.waveformUrl ?? null,
         async (waveformUrl) => {
             const token = ++envelopeToken;
             envelope = null;
-            hasEnergySignal.value = false;
+            refreshSignal();
 
             if (!waveformUrl) return;
 
@@ -282,9 +321,38 @@ export function useAmbientEnvironment(smoke: Ref<AmbientSceneControls | null>) {
             if (token !== envelopeToken) return;
 
             envelope = loaded;
-            hasEnergySignal.value = Boolean(loaded);
+            refreshSignal();
         },
         { immediate: true },
+    );
+
+    /* ---------------------------------------------------------------- */
+    /* Live listening                                                    */
+    /* ---------------------------------------------------------------- */
+
+    // Straight from the analyser to the scene, at display rate. Routing a
+    // beat through the 20Hz loop above would add up to 50ms to every hit,
+    // and timing is the whole difference between "reacts" and "in time".
+    const stopBeats = live.onBeat((beat) => {
+        if (!player.isPlaying.value) return;
+        if (!beat.kick && beat.strength < LIVE_MIN_ACCENT) return;
+
+        const weight = beat.kick ? 1 : LIVE_ACCENT_WEIGHT;
+        smoke.value?.pulse(weight * (BEAT_MIN + (BEAT_MAX - BEAT_MIN) * beat.strength));
+    });
+
+    // Silence reports a neutral tone on its own, so a pause needs no
+    // special case here.
+    const stopFrames = live.onFrame((frame) => {
+        smoke.value?.setTone(frame.bass, frame.mid, frame.treble);
+    });
+
+    watch(
+        () => live.isListening.value,
+        (listening) => {
+            refreshSignal();
+            if (!listening) smoke.value?.setTone(0, 0, 0);
+        },
     );
 
     watch(
@@ -328,6 +396,8 @@ export function useAmbientEnvironment(smoke: Ref<AmbientSceneControls | null>) {
 
     onBeforeUnmount(() => {
         energyLoop.pause();
+        stopBeats();
+        stopFrames();
         tween?.kill();
         tween = null;
     });

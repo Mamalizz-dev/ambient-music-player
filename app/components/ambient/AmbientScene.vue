@@ -8,14 +8,28 @@ import type { WebglSceneId } from "~/utils/ambient/shaders";
 defineEmits<{ ready: [controls: AmbientSceneControls] }>();
 
 const view = usePlayerView();
+const player = useMusicPlayer();
 const { sceneId } = useScenePreference();
 const prefersReducedMotion = useMediaQuery("(prefers-reduced-motion: reduce)");
 
-/** The two shader scenes share one component, and one GL context. */
+/** The shader scenes share one component, and one GL context. */
 const usesWebgl = computed(() => isWebglScene(sceneId.value));
 const webglVariant = computed<WebglSceneId>(() =>
     isWebglScene(sceneId.value) ? sceneId.value : "smoke",
 );
+
+/*
+ * A video lights the room it plays in. With YouTube the cover slot is the
+ * video itself, so its thumbnail washes the scene too. Not over Typography:
+ * that scene is already made of the artwork, and a wash over it only
+ * flattens the type.
+ */
+const washSource = computed(() => {
+    const track = player.currentTrack.value;
+    return track?.provider === "youtube" && sceneId.value !== "type"
+        ? track.artworkUrl
+        : undefined;
+});
 
 // The budget has to exist before any scene does: a listener whose saved
 // scene is the DOM one would otherwise never get the weak-device CSS.
@@ -52,15 +66,17 @@ function fadeSceneOut(element: Element, done: () => void): void {
 
 <template>
     <!--
-        Four layers, back to front:
+        Layers, back to front:
           1. the artwork-tinted base (also the fallback when WebGL is absent)
           2. the raymarched smoke, rendered opaque
-          3. one colour-glow layer whose opacity follows the music
-          4. a vignette that keeps the UI readable
+          3. for a video, its thumbnail as a soft wash of light
+          4. one colour-glow layer whose opacity follows the music
+          5. a vignette that keeps the UI readable
 
         There is no blur filter, no blend mode and no grain overlay here. Each
         of those costs a full-viewport compositor pass every frame, and the
-        shader already produces its own grain.
+        shader already produces its own grain. The wash gets its softness
+        from upscaling a tiny canvas, not from a filter.
     -->
     <div class="pointer-events-none fixed inset-0 overflow-hidden" aria-hidden="true">
         <div class="absolute inset-0 bg-[rgb(var(--ambient-surface))]" />
@@ -69,7 +85,7 @@ function fadeSceneOut(element: Element, done: () => void): void {
             Lazy: three.js is fetched after the page is interactive.
 
             The key is the *kind* of scene, not its id, so switching between
-            the two shader scenes never remounts the renderer — that swap is
+            shader scenes never remounts the renderer — that swap is
             a material rebuild inside the field, with its own dissolve.
         -->
         <ClientOnly>
@@ -91,6 +107,21 @@ function fadeSceneOut(element: Element, done: () => void): void {
                     v-else
                     key="type"
                     @ready="$emit('ready', $event)"
+                />
+            </Transition>
+        </ClientOnly>
+
+        <ClientOnly>
+            <Transition
+                enter-active-class="transition-opacity duration-700 ease-[var(--ease-out-soft)]"
+                enter-from-class="opacity-0"
+                leave-active-class="transition-opacity duration-500"
+                leave-to-class="opacity-0"
+            >
+                <AmbientArtworkWash
+                    v-if="washSource"
+                    :src="washSource"
+                    :playing="player.isPlaying.value"
                 />
             </Transition>
         </ClientOnly>

@@ -28,6 +28,20 @@ export const AMBIENT_SCENES: AmbientSceneMeta[] = [
         kind: "webgl",
     },
     {
+        id: "orb",
+        label: "Orb",
+        description: "A ring of light that breathes with the beat",
+        icon: "i-lucide-orbit",
+        kind: "webgl",
+    },
+    {
+        id: "galaxy",
+        label: "Galaxy",
+        description: "A slow drift through the stars, untouched by the music",
+        icon: "i-lucide-telescope",
+        kind: "webgl",
+    },
+    {
         id: "type",
         label: "Typography",
         description: "The artist's name cut out of the cover",

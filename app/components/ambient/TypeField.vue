@@ -59,6 +59,8 @@ const maskUrl = computed(() => {
 /* ------------------------------------------------------------------ */
 
 let drift: gsap.core.Tween | null = null;
+/** Bass breathing on the whole word. A transform, so nothing repaints. */
+let breathe: ((value: number) => void) | null = null;
 let energy = 0.3;
 let exposure = 1;
 
@@ -106,6 +108,12 @@ const controls: AmbientSceneControls = {
     },
 
     setVariant() {},
+
+    // The word swells a little with the low end. Kept tiny: the pulse is
+    // the hit, this is only the breathing between hits.
+    setTone(bass) {
+        breathe?.(1 + bass * 0.012);
+    },
 };
 
 /* ------------------------------------------------------------------ */
@@ -124,6 +132,10 @@ onMounted(() => {
         });
     }
 
+    if (!prefersReducedMotion.value && root.value) {
+        breathe = gsap.quickTo(root.value, "scale", { duration: 0.22, ease: "power2.out" });
+    }
+
     writeVars();
     controls.setPlaying(player.isPlaying.value);
 
@@ -139,7 +151,9 @@ onMounted(() => {
 onBeforeUnmount(() => {
     drift?.kill();
     drift = null;
+    breathe = null;
     if (fill.value) gsap.killTweensOf(fill.value);
+    if (root.value) gsap.killTweensOf(root.value);
 });
 </script>
 
