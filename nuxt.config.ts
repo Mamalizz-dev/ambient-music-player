@@ -34,9 +34,9 @@ export default defineNuxtConfig({
     colorMode: { preference: "dark", fallback: "dark" },
 
     /*
-     * One hand-rolled collection holding a single SVG. Pulling in a brand
-     * icon package for one mark cost 1.9 MB gzipped — the whole set ships,
-     * not the icon you used.
+     * One small hand-rolled collection: the Spotify mark, and a filled heart
+     * Lucide does not draw. Pulling in a brand icon package for one mark
+     * cost 1.9 MB gzipped — the whole set ships, not the icon you used.
      */
     icon: {
         customCollections: [{ prefix: "brand", dir: "./app/assets/icons" }],

@@ -8,8 +8,13 @@
 
 export type MusicProviderId = "spotify" | "soundcloud" | "youtube";
 
-/** What a pasted URL turned out to point at. */
-export type MusicResourceKind = "playlist" | "album";
+/**
+ * What a pasted URL turned out to point at.
+ *
+ * Every kind opens as a queue: a single track is a queue of one, an artist
+ * is their most-played tracks.
+ */
+export type MusicResourceKind = "playlist" | "album" | "track" | "artist";
 
 export interface ParsedMusicUrl {
     provider: MusicProviderId;
@@ -65,7 +70,23 @@ export interface MusicPlaylist {
     tracks: MusicTrack[];
     /** True when the provider returned fewer tracks than it claims to have. */
     truncated?: boolean;
+    /** What a pasted link pointed at. Absent on queues built in the app. */
+    kind?: MusicResourceKind;
+    /**
+     * Where a queue came from when it is not one provider's own playlist.
+     * Absent means a pasted link; anything else may mix providers freely.
+     */
+    origin?: QueueOrigin;
 }
+
+/** The app-made queues. A queue from a pasted link has no origin. */
+export type QueueOrigin =
+    | { type: "library"; playlistId: string }
+    | { type: "liked" }
+    | { type: "history" }
+    | { type: "search"; query: string }
+    /** Started from "Play next" or "Add to queue" with nothing loaded. */
+    | { type: "queue" };
 
 /** Minimal shape persisted to localStorage — never the whole playlist. */
 export interface PersistedSource {
@@ -73,4 +94,34 @@ export interface PersistedSource {
     kind: MusicResourceKind;
     id: string;
     url: string;
+}
+
+/* -------------------------------------------------------------------------
+   Search
+   ---------------------------------------------------------------------- */
+
+export type MusicSearchType = "track" | "playlist" | "artist";
+
+/** A playlist or artist in search results: opened, not played in place. */
+export interface MusicCollection {
+    /** `${provider}:${kind}:${providerId}` */
+    id: string;
+    provider: MusicProviderId;
+    kind: "playlist" | "artist";
+    title: string;
+    /** Channel name for a playlist, nothing for an artist. */
+    subtitle?: string;
+    artworkUrl?: string;
+    /** The link it opens through, exactly as if it had been pasted. */
+    url: string;
+    trackCount?: number;
+}
+
+export interface MusicSearchPage {
+    query: string;
+    type: MusicSearchType;
+    tracks: MusicTrack[];
+    collections: MusicCollection[];
+    /** Opaque; passed back for the next page. */
+    nextPageToken?: string;
 }

@@ -7,7 +7,15 @@ if (import.meta.client) gsap.registerPlugin(Flip);
 
 const player = useMusicPlayer();
 const view = usePlayerView();
+const library = useLibrary();
+const browse = useBrowse();
 const prefersReducedMotion = useMediaQuery("(prefers-reduced-motion: reduce)");
+const route = useRoute();
+
+/** Development only: `?visualizerDebug=1`. Never loaded in a production build. */
+const showAudioDebug = computed(
+    () => import.meta.dev && route.query.visualizerDebug === "1",
+);
 
 /** Filled once the WebGL scene has mounted on the client. */
 const smoke = shallowRef<AmbientSceneControls | null>(null);
@@ -185,7 +193,9 @@ useEventListener("keydown", (event: KeyboardEvent) => {
 });
 
 onMounted(() => {
-    // Only the pointer to the playlist was stored; the metadata is refetched.
+    // Read after hydration: the server cannot see this browser's storage.
+    library.ensureLoaded();
+    // A link's queue is fetched again; a queue made here is kept whole.
     void player.restoreLastSource();
 });
 
@@ -213,8 +223,13 @@ useHead({
             <main
                 v-else
                 key="player"
-                class="relative z-10 mx-auto flex w-full max-w-[1600px] flex-col px-5 pt-6 pb-36 md:px-8 md:pt-8 lg:h-[100svh] lg:pb-28"
-                :class="view.isFocused.value && 'h-[100svh] overflow-hidden pb-28'"
+                class="relative z-10 mx-auto flex w-full max-w-[1600px] flex-col px-5 pt-6 pb-36 transition-[padding] duration-300 ease-[var(--ease-out-soft)] md:px-8 md:pt-8 lg:h-[100svh] lg:pb-28"
+                :class="[
+                    view.isFocused.value && 'h-[100svh] overflow-hidden pb-28',
+                    // Wide screens make room for the browse panel instead of
+                    // hiding the queue's right edge and the header under it.
+                    browse.isOpen.value && !view.isZen.value && 'xl:pr-[29rem]',
+                ]"
             >
                 <Transition :css="false" @enter="fadeIn" @leave="fadeOut">
                     <header
@@ -245,6 +260,8 @@ useHead({
                                 next
                             </p>
 
+                            <MusicBrowseButtons />
+                            <span class="h-5 w-px bg-white/10" aria-hidden="true" />
                             <MusicViewControls />
                         </div>
                     </header>
@@ -288,5 +305,12 @@ useHead({
 
         <MusicPlayerBar v-if="player.playlist.value && !view.isZen.value" />
         <MusicZenPlayer v-if="player.playlist.value && view.isZen.value" />
+
+        <MusicBrowsePanel />
+        <MusicPlaylistPrompt />
+
+        <ClientOnly>
+            <LazyAmbientLiveAudioDebug v-if="showAudioDebug" />
+        </ClientOnly>
     </div>
 </template>

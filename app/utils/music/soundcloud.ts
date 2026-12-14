@@ -15,7 +15,12 @@ import type {
 import type { PlaybackAdapter, PlaybackAdapterEvents, PlayerError } from "~/types/player";
 
 const WIDGET_API_SRC = "https://w.soundcloud.com/player/api.js";
-const READY_TIMEOUT_MS = 12_000;
+/*
+ * Generous on purpose. The widget usually reports ready in 5–8s, but on a
+ * busy machine it was measured missing a 12s limit while still on its way —
+ * and giving up there turns "slow" into "broken".
+ */
+const READY_TIMEOUT_MS = 25_000;
 /**
  * How long a track may sit at position zero after we asked it to play.
  *
@@ -174,22 +179,41 @@ function normalizeSound(sound: SoundCloudSound): MusicTrack | null {
 }
 
 /* ------------------------------------------------------------------ */
-/* Engine — one hidden widget shared by metadata and playback          */
+/* Engines — hidden widgets for reading links and for playback         */
 /* ------------------------------------------------------------------ */
 
 interface EngineState {
     iframe: HTMLIFrameElement;
     widget: SoundCloudWidget;
     events: Record<string, string>;
+    /** What the widget currently holds — loading it again wastes seconds. */
+    url: string | null;
+    /** Guards against overlapping `load()` calls resolving out of order. */
+    loadToken: number;
 }
 
-let engine: EngineState | null = null;
-/** Guards against two callers racing to build the one widget. */
-let enginePromise: Promise<EngineState> | null = null;
-/** What the widget currently holds — loading it again wastes seconds. */
-let engineUrl: string | null = null;
-/** Guards against overlapping `load()` calls resolving out of order. */
-let loadToken = 0;
+interface EngineSlot {
+    state: EngineState | null;
+    /** Guards against two callers racing to build the one widget. */
+    promise: Promise<EngineState> | null;
+    /** Reads run one at a time: each one replaces what the widget holds. */
+    queue: Promise<unknown>;
+}
+
+/*
+ * Reading a link means loading it into a widget, which replaces whatever
+ * that widget was playing. Until anything has played, one widget does both
+ * jobs — booting one is the slowest part of a SoundCloud load. Once a track
+ * has been loaded for playback, links are read in a second widget, so
+ * adding a set to a playlist never stops the music.
+ */
+const playbackSlot: EngineSlot = { state: null, promise: null, queue: Promise.resolve() };
+const metadataSlot: EngineSlot = { state: null, promise: null, queue: Promise.resolve() };
+let playbackClaimed = false;
+
+function readingSlot(): EngineSlot {
+    return playbackClaimed ? metadataSlot : playbackSlot;
+}
 
 function createHost(initialUrl: string): HTMLIFrameElement {
     const iframe = document.createElement("iframe");
@@ -234,31 +258,41 @@ function once(
     });
 }
 
-function ensureEngine(initialUrl: string): Promise<EngineState> {
-    if (engine) return Promise.resolve(engine);
+function ensureSlot(slot: EngineSlot, initialUrl: string): Promise<EngineState> {
+    if (slot.state) return Promise.resolve(slot.state);
 
-    enginePromise ??= (async () => {
+    slot.promise ??= (async () => {
         const factory = await loadWidgetApi();
         const iframe = createHost(initialUrl);
         const widget = factory(iframe);
         const events = factory.Events;
 
-        await once(widget, events.READY!, READY_TIMEOUT_MS);
+        try {
+            await once(widget, events.READY!, READY_TIMEOUT_MS);
+        } catch (error) {
+            iframe.remove();
+            throw error;
+        }
 
-        engine = { iframe, widget, events };
         // The iframe was created with this URL, so it is already loaded.
-        engineUrl = initialUrl;
-        return engine;
+        slot.state = { iframe, widget, events, url: initialUrl, loadToken: 0 };
+        return slot.state;
     })().catch((error) => {
-        enginePromise = null;
+        slot.promise = null;
         throw error;
     });
 
-    return enginePromise;
+    return slot.promise;
+}
+
+function exclusive<T>(slot: EngineSlot, task: () => Promise<T>): Promise<T> {
+    const run = slot.queue.then(task, task);
+    slot.queue = run.catch(() => undefined);
+    return run;
 }
 
 /**
- * Starts building the widget before anyone asks for a playlist.
+ * Starts building the widget before anyone asks for a link.
  *
  * Booting the iframe is the slowest part of a SoundCloud load — measured at
  * 5.4s of an 8.3s total, against 2.5s for reading the set. Beginning it the
@@ -266,8 +300,9 @@ function ensureEngine(initialUrl: string): Promise<EngineState> {
  * someone to reach for the button.
  */
 export function prewarmSoundCloud(url: string): void {
-    if (engine || enginePromise) return;
-    void ensureEngine(url).catch(() => {
+    const slot = readingSlot();
+    if (slot.state || slot.promise) return;
+    void ensureSlot(slot, url).catch(() => {
         // A failed prewarm is not an error anyone asked about; the real
         // load will surface it.
     });
@@ -278,8 +313,8 @@ function loadIntoWidget(
     url: string,
     autoPlay: boolean,
 ): Promise<void> {
-    const token = ++loadToken;
-    engineUrl = url;
+    const token = ++state.loadToken;
+    state.url = url;
 
     return new Promise((resolve, reject) => {
         const timer = window.setTimeout(
@@ -298,7 +333,7 @@ function loadIntoWidget(
             download: false,
             callback: () => {
                 window.clearTimeout(timer);
-                if (token !== loadToken) {
+                if (token !== state.loadToken) {
                     // A newer load superseded this one.
                     reject(new Error("soundcloud-superseded"));
                     return;
@@ -371,8 +406,31 @@ async function readHydratedSounds(
 /* Metadata provider                                                   */
 /* ------------------------------------------------------------------ */
 
-function playlistTitleFromUrl(parsed: ParsedMusicUrl): string {
-    const slug = parsed.id.split("/").at(-1) ?? "";
+interface OEmbed {
+    title?: string;
+    author_name?: string;
+    description?: string;
+    thumbnail_url?: string;
+}
+
+/**
+ * The widget lists a set's sounds but not the set's own name. SoundCloud's
+ * oEmbed endpoint has it, answers cross-origin, and needs no key. Purely a
+ * nicety: any failure falls back to a name made from the link.
+ */
+async function readOEmbed(url: string): Promise<OEmbed | null> {
+    try {
+        return await $fetch<OEmbed>("https://soundcloud.com/oembed", {
+            query: { format: "json", url },
+            timeout: 6000,
+        });
+    } catch {
+        return null;
+    }
+}
+
+function titleFromUrl(parsed: ParsedMusicUrl): string {
+    const slug = parsed.id.split("/").filter((part) => !/^s-/.test(part)).at(-1) ?? "";
     return (
         slug
             .split("-")
@@ -382,18 +440,34 @@ function playlistTitleFromUrl(parsed: ParsedMusicUrl): string {
     );
 }
 
-export async function fetchSoundCloudPlaylist(
-    parsed: ParsedMusicUrl,
-): Promise<MusicPlaylist> {
+/** oEmbed titles read "Soulhack by Forss"; the owner is shown separately. */
+function setTitle(embed: OEmbed | null, parsed: ParsedMusicUrl): string {
+    const title = embed?.title?.trim();
+    const author = embed?.author_name?.trim();
+    if (!title) return titleFromUrl(parsed);
+    if (author && title.endsWith(` by ${author}`)) {
+        return title.slice(0, -` by ${author}`.length).trim() || title;
+    }
+    return title;
+}
+
+const NOUN: Record<ParsedMusicUrl["kind"], string> = {
+    playlist: "set",
+    album: "set",
+    track: "track",
+    artist: "profile",
+};
+
+async function readLink(slot: EngineSlot, parsed: ParsedMusicUrl): Promise<SoundCloudSound[] | null> {
     let state: EngineState;
 
     try {
-        state = await ensureEngine(parsed.url);
-        if (engineUrl !== parsed.url) {
+        state = await ensureSlot(slot, parsed.url);
+        if (state.url !== parsed.url) {
             await loadIntoWidget(state, parsed.url, false);
         }
     } catch (error) {
-        console.error("[soundcloud] widget failed to load the set", error);
+        console.error("[soundcloud] widget failed to load the link", error);
         throw <PlayerError>{
             code: "network",
             message:
@@ -403,8 +477,25 @@ export async function fetchSoundCloudPlaylist(
     }
 
     const sounds = await readHydratedSounds(state);
+    // Playback took this widget over while it was being read: what came
+    // back belongs to the track that is now playing, not to the link.
+    return state.url === parsed.url ? sounds : null;
+}
 
-    const tracks = sounds
+export async function fetchSoundCloudPlaylist(
+    parsed: ParsedMusicUrl,
+): Promise<MusicPlaylist> {
+    const embedRequest = parsed.kind === "track" ? null : readOEmbed(parsed.url);
+
+    let slot = readingSlot();
+    let sounds = await exclusive(slot, () => readLink(slot, parsed));
+    if (!sounds && slot !== metadataSlot) {
+        slot = metadataSlot;
+        sounds = await exclusive(slot, () => readLink(slot, parsed));
+    }
+
+    const tracks = (sounds ?? [])
+        .filter((sound) => !sound.kind || sound.kind === "track")
         .map(normalizeSound)
         .filter((track): track is MusicTrack => track !== null);
 
@@ -412,18 +503,33 @@ export async function fetchSoundCloudPlaylist(
         throw <PlayerError>{
             code: "empty-playlist",
             message:
-                "That SoundCloud set is empty, private, or has no streamable tracks.",
+                parsed.kind === "track"
+                    ? "That SoundCloud track is private, removed, or can't be streamed."
+                    : `That SoundCloud ${NOUN[parsed.kind]} is empty, private, or has no streamable tracks.`,
         };
     }
 
-    const owner = sounds.find((sound) => sound.user?.username)?.user;
+    const embed = await embedRequest;
+    const first = tracks[0]!;
+    const owner = (sounds ?? []).find((sound) => sound.user?.username)?.user;
+
+    const title =
+        parsed.kind === "track"
+            ? first.title
+            : parsed.kind === "artist"
+              ? embed?.author_name?.trim() || owner?.username || parsed.id
+              : setTitle(embed, parsed);
 
     return {
-        id: `soundcloud:${parsed.id}`,
+        id: `soundcloud:${parsed.kind}:${parsed.id}`,
         provider: "soundcloud",
-        title: playlistTitleFromUrl(parsed),
-        artworkUrl: tracks.find((track) => track.artworkUrl)?.artworkUrl,
-        owner: owner?.username,
+        kind: parsed.kind,
+        title,
+        description: embed?.description?.trim() || undefined,
+        artworkUrl:
+            (parsed.kind === "track" ? undefined : upgradeArtwork(embed?.thumbnail_url)) ??
+            tracks.find((track) => track.artworkUrl)?.artworkUrl,
+        owner: parsed.kind === "artist" ? "Latest tracks" : owner?.username,
         externalUrl: parsed.url,
         sourceUrl: parsed.url,
         trackCount: tracks.length,
@@ -581,7 +687,7 @@ export function createSoundCloudAdapter(): PlaybackAdapter {
 
     const ensure = async (): Promise<EngineState> => {
         if (state) return state;
-        state = await ensureEngine(fallbackUrl);
+        state = await ensureSlot(playbackSlot, fallbackUrl);
         bindEvents(state);
         state.widget.setVolume(Math.round(volume * 100));
         return state;
@@ -598,12 +704,19 @@ export function createSoundCloudAdapter(): PlaybackAdapter {
         },
 
         async prepare(playlist) {
-            fallbackUrl = playlist.sourceUrl;
-            if (engine) bindEvents(engine);
+            // A queue built in the app has no single link to boot with.
+            if (playlist.provider === "soundcloud" && playlist.sourceUrl) {
+                fallbackUrl = playlist.sourceUrl;
+            }
+            if (playbackSlot.state) bindEvents(playbackSlot.state);
             events?.onStatusChange({ kind: "ready" });
         },
 
         async load(track) {
+            // From here on this widget holds music someone is listening to.
+            playbackClaimed = true;
+            if (!playbackSlot.state && !playbackSlot.promise) fallbackUrl = track.externalUrl;
+
             events?.onLoadingChange(true);
             clearStallWatch();
             pauseRequested = false;
@@ -687,9 +800,9 @@ export function createSoundCloudAdapter(): PlaybackAdapter {
                 }
                 state.iframe.remove();
             }
-            if (engine && state && engine.iframe === state.iframe) {
-                engine = null;
-                engineUrl = null;
+            if (state && playbackSlot.state?.iframe === state.iframe) {
+                playbackSlot.state = null;
+                playbackSlot.promise = null;
             }
             state = null;
             bound = false;

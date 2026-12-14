@@ -2,7 +2,7 @@ const SEEK_STEP_MS = 5000;
 const VOLUME_STEP = 0.05;
 
 /** True when the keystroke belongs to whatever the listener is typing in. */
-function isTyping(target: EventTarget | null): boolean {
+export function isTyping(target: EventTarget | null): boolean {
     if (!(target instanceof HTMLElement)) return false;
 
     if (target.isContentEditable) return true;

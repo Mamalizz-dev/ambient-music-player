@@ -45,6 +45,13 @@ export interface SpotifyPlaylistObject {
     tracks?: { total?: number };
 }
 
+export interface SpotifyArtistObject {
+    id?: string;
+    name?: string;
+    images?: SpotifyImage[];
+    external_urls?: { spotify?: string };
+}
+
 export interface SpotifyAlbumObject {
     id?: string;
     name?: string;
@@ -124,6 +131,7 @@ export function normalizeSpotifyPlaylist(
     return {
         id: `spotify:playlist:${playlist.id ?? ""}`,
         provider: "spotify",
+        kind: "playlist",
         title: playlist.name?.trim() || "Spotify playlist",
         // Spotify allows a small HTML subset in descriptions.
         description: playlist.description
@@ -156,6 +164,7 @@ export function normalizeSpotifyAlbum(
     return {
         id: `spotify:album:${album.id ?? ""}`,
         provider: "spotify",
+        kind: "album",
         title: album.name?.trim() || "Spotify album",
         description: undefined,
         artworkUrl,
@@ -167,6 +176,49 @@ export function normalizeSpotifyAlbum(
         trackCount: album.total_tracks ?? tracks.length,
         tracks,
         truncated: tracks.length < (album.total_tracks ?? tracks.length),
+    };
+}
+
+/** One track, opened as a queue of one. */
+export function normalizeSpotifySingle(raw: SpotifyTrackObject): MusicPlaylist {
+    const track = normalizeSpotifyTrack(raw);
+    const url = `https://open.spotify.com/track/${raw.id ?? ""}`;
+
+    return {
+        id: `spotify:single:${raw.id ?? ""}`,
+        provider: "spotify",
+        kind: "track",
+        title: track?.title ?? "Spotify track",
+        artworkUrl: track?.artworkUrl,
+        owner: track?.artist,
+        externalUrl: track?.externalUrl ?? url,
+        sourceUrl: url,
+        trackCount: track ? 1 : 0,
+        tracks: track ? [track] : [],
+    };
+}
+
+/** An artist, opened as their top tracks. */
+export function normalizeSpotifyArtist(
+    artist: SpotifyArtistObject,
+    rawTracks: SpotifyTrackObject[],
+): MusicPlaylist {
+    const tracks = rawTracks
+        .map((track) => normalizeSpotifyTrack(track))
+        .filter((track): track is MusicTrack => track !== null);
+    const url = `https://open.spotify.com/artist/${artist.id ?? ""}`;
+
+    return {
+        id: `spotify:artist:${artist.id ?? ""}`,
+        provider: "spotify",
+        kind: "artist",
+        title: artist.name?.trim() || "Spotify artist",
+        artworkUrl: pickImage(artist.images),
+        owner: "Top tracks",
+        externalUrl: artist.external_urls?.spotify ?? url,
+        sourceUrl: url,
+        trackCount: tracks.length,
+        tracks,
     };
 }
 

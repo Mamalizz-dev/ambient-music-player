@@ -12,9 +12,12 @@
 import type { MusicPlaylist, MusicTrack, ParsedMusicUrl } from "#shared/types/music";
 import {
     normalizeSpotifyAlbum,
+    normalizeSpotifyArtist,
     normalizeSpotifyPlaylist,
+    normalizeSpotifySingle,
     normalizeSpotifyTrack,
     type SpotifyAlbumObject,
+    type SpotifyArtistObject,
     type SpotifyPlaylistObject,
     type SpotifyTrackObject,
 } from "#shared/music/normalizeSpotify";
@@ -57,6 +60,27 @@ async function fetchWithUserToken(
 ): Promise<MusicPlaylist> {
     const market = currentMarket();
     const query = market ? { market } : {};
+
+    if (parsed.kind === "track") {
+        const track = await authorizedFetch<SpotifyTrackObject>(
+            `/tracks/${parsed.id}`,
+            token,
+            query,
+        );
+        return normalizeSpotifySingle(track);
+    }
+
+    if (parsed.kind === "artist") {
+        const [artist, top] = await Promise.all([
+            authorizedFetch<SpotifyArtistObject>(`/artists/${parsed.id}`, token),
+            authorizedFetch<{ tracks?: SpotifyTrackObject[] }>(
+                `/artists/${parsed.id}/top-tracks`,
+                token,
+                { market: market ?? "US" },
+            ),
+        ]);
+        return normalizeSpotifyArtist(artist, top.tracks ?? []);
+    }
 
     if (parsed.kind === "album") {
         const album = await authorizedFetch<SpotifyAlbumObject>(
@@ -148,7 +172,7 @@ function toPlayerError(error: unknown): PlayerError {
             return {
                 code: "not-found",
                 message: withReason(
-                    "Spotify wouldn't share that playlist. Editorial and algorithmic playlists are closed to third-party apps.",
+                    "Spotify wouldn't share that. It may be private — and editorial or algorithmic playlists are closed to third-party apps.",
                     reason,
                 ),
             };
@@ -205,9 +229,33 @@ function toPlayerError(error: unknown): PlayerError {
     }
 }
 
+/**
+ * Spotify withdrew "an artist's top tracks" from apps in development mode in
+ * 2026. A refusal there is that policy, not a broken link, so it gets its
+ * own words and a way forward.
+ */
 export async function fetchSpotifyPlaylist(
     parsed: ParsedMusicUrl,
 ): Promise<MusicPlaylist> {
+    try {
+        return await fetchSpotifySource(parsed);
+    } catch (error) {
+        const failure = error as PlayerError;
+        if (
+            parsed.kind === "artist" &&
+            (failure.code === "forbidden" || failure.code === "not-found")
+        ) {
+            throw <PlayerError>{
+                code: "forbidden",
+                message:
+                    "Spotify doesn't let this app list an artist's songs. Paste one of their albums or playlists instead — or search for them here.",
+            };
+        }
+        throw error;
+    }
+}
+
+async function fetchSpotifySource(parsed: ParsedMusicUrl): Promise<MusicPlaylist> {
     try {
         return await $fetch<MusicPlaylist>("/api/music/spotify/playlist", {
             query: { id: parsed.id, kind: parsed.kind, market: currentMarket() },

@@ -3,6 +3,9 @@ import gsap from "gsap";
 import { formatTotalDuration, formatTrackCount } from "~/utils/format";
 
 const player = useMusicPlayer();
+const library = useLibrary();
+const browse = useBrowse();
+const toast = useToast();
 const prefersReducedMotion = useMediaQuery("(prefers-reduced-motion: reduce)");
 
 const list = useTemplateRef<HTMLElement>("list");
@@ -33,6 +36,58 @@ const meta = computed(() => {
         .filter(Boolean)
         .join(" · ");
 });
+
+/** What the queue is, in a word: it is not always a playlist any more. */
+const eyebrow = computed(() => {
+    const value = playlist.value;
+    if (!value) return "Playlist";
+    switch (value.origin?.type) {
+        case "library":
+            return "Your playlist";
+        case "liked":
+            return "Liked songs";
+        case "history":
+            return "History";
+        case "search":
+            return "Search";
+        case "queue":
+            return "Queue";
+    }
+    switch (value.kind) {
+        case "album":
+            return "Album";
+        case "track":
+            return "Track";
+        case "artist":
+            return "Artist";
+        default:
+            return player.isQueueEdited.value ? "Queue" : "Playlist";
+    }
+});
+
+/** A saved playlist is edited where it lives; anything else can be saved. */
+const savedPlaylistId = computed(() => {
+    const origin = playlist.value?.origin;
+    return origin?.type === "library" ? origin.playlistId : null;
+});
+
+function saveQueue(): void {
+    const value = playlist.value;
+    if (!value) return;
+    const title =
+        value.origin?.type === "search"
+            ? value.origin.query
+            : value.origin?.type === "history"
+              ? "Recently played"
+              : value.title;
+    const saved = library.createPlaylist(title, value.tracks);
+    toast.add({
+        title: `Saved ${saved.title}`,
+        description: `${formatTrackCount(saved.tracks.length)} in your library.`,
+        icon: "i-lucide-library",
+        actions: [{ label: "View", onClick: () => browse.showPlaylist(saved.id) }],
+    });
+}
 
 function onRowActivate(index: number): void {
     if (index === player.currentIndex.value) {
@@ -81,7 +136,7 @@ onBeforeUnmount(() => {
         <header class="flex items-start justify-between gap-4 pb-5">
             <div class="min-w-0">
                 <p class="text-[11px] font-medium tracking-[0.18em] text-white/35 uppercase">
-                    Playlist
+                    {{ eyebrow }}
                 </p>
 
                 <template v-if="player.isPlaylistLoading.value && !playlist">
@@ -97,14 +152,31 @@ onBeforeUnmount(() => {
                 </template>
             </div>
 
-            <div v-if="playlist" class="flex shrink-0 items-center gap-3">
+            <div v-if="playlist" class="flex shrink-0 items-center gap-1">
+                <!-- Only a link's own queue belongs to one provider. -->
                 <MusicProviderBadge
+                    v-if="!playlist.origin && playlist.externalUrl"
+                    class="mr-2"
                     :provider="playlist.provider"
                     :href="playlist.externalUrl"
                 />
                 <UiIconButton
-                    icon="i-lucide-list-plus"
-                    label="Load a different playlist"
+                    v-if="savedPlaylistId"
+                    icon="i-lucide-pencil-line"
+                    label="Edit this playlist"
+                    size="sm"
+                    @click="browse.showPlaylist(savedPlaylistId)"
+                />
+                <UiIconButton
+                    v-else-if="playlist.origin?.type !== 'liked'"
+                    icon="i-lucide-bookmark-plus"
+                    label="Save to your library"
+                    size="sm"
+                    @click="saveQueue"
+                />
+                <UiIconButton
+                    icon="i-lucide-x"
+                    label="Close this and start over"
                     size="sm"
                     @click="player.clearPlaylist()"
                 />

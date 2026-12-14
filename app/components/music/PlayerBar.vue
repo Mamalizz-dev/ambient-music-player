@@ -1,6 +1,4 @@
 <script setup lang="ts">
-import { MUSIC_PROVIDERS } from "~/utils/music/providers";
-
 const player = useMusicPlayer();
 
 /**
@@ -20,6 +18,20 @@ function scrollToPlaylist(): void {
         .getElementById("playlist")
         ?.scrollIntoView({ behavior: "smooth", block: "start" });
 }
+
+/*
+ * Anything floating above the bar — the browse panel — needs to know where
+ * the bar's top edge is, and that changes with the layout. Published as a
+ * custom property rather than guessed at in each consumer.
+ */
+const bar = useTemplateRef<HTMLDivElement>("bar");
+useResizeObserver(bar, ([entry]) => {
+    const height = entry?.borderBoxSize?.[0]?.blockSize ?? entry?.contentRect.height ?? 0;
+    document.documentElement.style.setProperty("--player-bar-h", `${Math.round(height)}px`);
+});
+onBeforeUnmount(() => {
+    document.documentElement.style.removeProperty("--player-bar-h");
+});
 </script>
 
 <template>
@@ -37,7 +49,7 @@ function scrollToPlaylist(): void {
             aria-hidden="true"
         />
 
-        <div class="glass glass-bar">
+        <div ref="bar" class="glass glass-bar">
             <div
                 class="mx-auto w-full max-w-[1600px] px-3 pb-[max(0.5rem,env(safe-area-inset-bottom))] pt-2 md:px-6 lg:py-3"
             >
@@ -70,6 +82,8 @@ function scrollToPlaylist(): void {
                         </div>
 
                         <MusicControls compact />
+
+                        <MusicLikeButton :track="track" />
 
                         <UiIconButton
                             icon="i-lucide-list-music"
@@ -119,6 +133,8 @@ function scrollToPlaylist(): void {
                                 }}
                             </p>
                         </div>
+
+                        <span class="ml-1"><MusicLikeButton :track="track" /></span>
                     </div>
 
                     <div
@@ -129,19 +145,11 @@ function scrollToPlaylist(): void {
                     </div>
 
                     <div class="flex items-center justify-end gap-2">
-                        <a
-                            v-if="track?.externalUrl"
-                            :href="track.externalUrl"
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            class="inline-flex size-8 items-center justify-center rounded-lg text-white/45 transition-colors hover:bg-white/8 hover:text-white"
-                            :aria-label="`Open this track on ${MUSIC_PROVIDERS[track.provider].label}`"
-                        >
-                            <UIcon
-                                name="i-lucide-external-link"
-                                class="size-4"
-                            />
-                        </a>
+                        <MusicTrackMenu
+                            v-if="track"
+                            :track="track"
+                            :context="{ queueIndex: player.currentIndex.value }"
+                        />
                         <MusicVolume />
                     </div>
                 </div>

@@ -1,12 +1,12 @@
-import type { MusicPlaylist, MusicTrack } from "#shared/types/music";
-import {
-    normalizeYouTubePlaylist,
-    normalizeYouTubeTrack,
-    type YouTubePlaylistItem,
-    type YouTubePlaylistResource,
-    type YouTubeVideoResource,
-} from "#shared/music/normalizeYouTube";
+import type { MusicPlaylist } from "#shared/types/music";
+import { normalizeYouTubePlaylist } from "#shared/music/normalizeYouTube";
 import { normalizeMarket } from "~~/server/utils/spotify";
+import {
+    notFound,
+    readYouTubePlaylist,
+    toYouTubeError,
+    youTubeKey,
+} from "~~/server/utils/youtube";
 
 /*
  * Playlist contents for YouTube, from the Data API.
@@ -21,66 +21,9 @@ import { normalizeMarket } from "~~/server/utils/spotify";
  * the default 10,000 a day.
  */
 
-const API = "https://www.googleapis.com/youtube/v3";
 /** Same ceiling as Spotify, so one enormous playlist cannot stall the request. */
 const MAX_TRACKS = 500;
-const PAGE_SIZE = 50;
 const PLAYLIST_ID = /^[A-Za-z0-9_-]{10,64}$/;
-
-interface Page<T> {
-    items?: T[];
-    nextPageToken?: string;
-}
-
-function googleReason(error: unknown): string | undefined {
-    return (error as { data?: { error?: { errors?: Array<{ reason?: string }> } } })
-        ?.data?.error?.errors?.[0]?.reason;
-}
-
-/** Translates a Data API failure into a code the client turns into copy. */
-function toYouTubeError(error: unknown): never {
-    const status =
-        (error as { statusCode?: number; status?: number })?.statusCode ??
-        (error as { status?: number })?.status;
-    const reason = googleReason(error);
-
-    // A private playlist reads as "not accessible", not as missing.
-    if (status === 404 || reason === "playlistItemsNotAccessible") {
-        throw createError({
-            statusCode: 404,
-            statusMessage: "Playlist not found",
-            data: { code: "not-found" },
-        });
-    }
-
-    if (
-        reason === "quotaExceeded" ||
-        reason === "dailyLimitExceeded" ||
-        reason === "rateLimitExceeded"
-    ) {
-        throw createError({
-            statusCode: 429,
-            statusMessage: "YouTube quota exhausted",
-            data: { code: "quota" },
-        });
-    }
-
-    // An invalid key, or the Data API not enabled for it.
-    if (status === 400 || status === 401 || status === 403) {
-        throw createError({
-            statusCode: 502,
-            statusMessage: "YouTube rejected the API key",
-            data: { code: "misconfigured", reason },
-        });
-    }
-
-    console.error("[youtube] request failed", error);
-    throw createError({
-        statusCode: 502,
-        statusMessage: "YouTube did not respond",
-        data: { code: "network" },
-    });
-}
 
 export default defineEventHandler(async (event): Promise<MusicPlaylist> => {
     const query = getQuery(event);
@@ -95,111 +38,24 @@ export default defineEventHandler(async (event): Promise<MusicPlaylist> => {
         });
     }
 
-    const key = useRuntimeConfig(event).youtubeApiKey;
-    if (!key) {
-        throw createError({
-            statusCode: 501,
-            statusMessage: "YouTube is not configured on this server",
-            data: { code: "not-configured" },
-        });
-    }
+    const key = youTubeKey(event);
 
     try {
-        const playlistRequest = $fetch<Page<YouTubePlaylistResource>>(
-            `${API}/playlists`,
-            { query: { part: "snippet", id, key } },
-        );
+        const read = await readYouTubePlaylist(id, key, market, MAX_TRACKS);
+        // Some lists — YouTube Music albums among them — have readable items
+        // but no description. The music is what was asked for.
+        if (!read.resource && !read.tracks.length) notFound("Playlist not found");
 
-        const items: YouTubePlaylistItem[] = [];
-        let pageToken: string | undefined;
-        let truncated = false;
-
-        do {
-            const page = await $fetch<Page<YouTubePlaylistItem>>(`${API}/playlistItems`, {
-                query: {
-                    part: "snippet,contentDetails,status",
-                    playlistId: id,
-                    maxResults: PAGE_SIZE,
-                    pageToken,
-                    key,
-                },
-            });
-            items.push(...(page.items ?? []));
-            pageToken = page.nextPageToken;
-
-            if (pageToken && items.length >= MAX_TRACKS) {
-                truncated = true;
-                break;
-            }
-        } while (pageToken);
-
-        const playlist = (await playlistRequest).items?.[0];
-        if (!playlist) {
-            throw createError({
-                statusCode: 404,
-                statusMessage: "Playlist not found",
-                data: { code: "not-found" },
-            });
-        }
-
-        // A video can sit in a playlist twice. Track ids must be unique, and
-        // the second copy adds nothing a listener can use.
-        const seen = new Set<string>();
-        const unique = items.filter((item) => {
-            const videoId = item.contentDetails?.videoId;
-            if (!videoId || seen.has(videoId)) return false;
-            seen.add(videoId);
-            return true;
-        }).slice(0, MAX_TRACKS);
-
-        // One call per fifty ids: durations, and whether each may be embedded.
-        const batches: string[][] = [];
-        for (let i = 0; i < unique.length; i += PAGE_SIZE) {
-            batches.push(
-                unique.slice(i, i + PAGE_SIZE).map((item) => item.contentDetails!.videoId!),
-            );
-        }
-
-        const pages = await Promise.all(
-            batches.map((batch) =>
-                $fetch<Page<YouTubeVideoResource>>(`${API}/videos`, {
-                    query: {
-                        part: "contentDetails,status",
-                        id: batch.join(","),
-                        maxResults: PAGE_SIZE,
-                        key,
-                    },
-                }),
+        return {
+            ...normalizeYouTubePlaylist(
+                read.resource ?? { id },
+                read.tracks,
+                `https://www.youtube.com/playlist?list=${id}`,
+                read.truncated,
             ),
-        );
-
-        const videos = new Map<string, YouTubeVideoResource>();
-        for (const page of pages) {
-            for (const video of page.items ?? []) {
-                if (video.id) videos.set(video.id, video);
-            }
-        }
-
-        const tracks: MusicTrack[] = [];
-        for (const item of unique) {
-            const track = normalizeYouTubeTrack(
-                item,
-                videos.get(item.contentDetails!.videoId!),
-                id,
-                market,
-            );
-            if (track) tracks.push(track);
-        }
-
-        return normalizeYouTubePlaylist(
-            playlist,
-            tracks,
-            `https://www.youtube.com/playlist?list=${id}`,
-            truncated,
-        );
+            kind: "playlist",
+        };
     } catch (error) {
-        // Errors we raised ourselves already carry a code.
-        if ((error as { data?: { code?: string } })?.data?.code) throw error;
         return toYouTubeError(error);
     }
 });

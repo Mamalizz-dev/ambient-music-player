@@ -3,6 +3,7 @@ import type {
     MusicProviderId,
     MusicTrack,
     PersistedSource,
+    QueueOrigin,
 } from "#shared/types/music";
 import type {
     PlaybackAdapter,
@@ -10,11 +11,9 @@ import type {
     ProviderStatus,
     RepeatMode,
 } from "~/types/player";
-import {
-    explainUnsupportedUrl,
-    guessProviderLabel,
-    parseMusicUrl,
-} from "~/utils/music/parseMusicUrl";
+import { describeKind, parseMusicUrl } from "~/utils/music/parseMusicUrl";
+import { resolveLink, toLoadError } from "~/utils/music/openLink";
+import { SESSION_FAILURE, snapshotTrack } from "~/composables/useLibrary";
 import { getProvider } from "~/utils/music/providers";
 import { prefetchArtworkPalette } from "~/utils/music/artworkPalette";
 import { configureSpotifyAuth, hasSpotifySession } from "~/utils/music/spotifyAuth";
@@ -35,6 +34,44 @@ interface StoredPrefs {
     repeat: RepeatMode;
 }
 
+/** The longest queue kept between visits; past this only the link is kept. */
+const MAX_STORED_QUEUE = 500;
+
+/**
+ * What is kept of the queue between visits.
+ *
+ * A queue that is exactly what a link pointed at stores only the link, and
+ * is fetched again — availability changes, playlists grow. A queue made in
+ * the app, or a link's queue that was edited, stores its tracks.
+ */
+interface StoredQueue {
+    v: 2;
+    link?: PersistedSource;
+    queue?: Omit<MusicPlaylist, "tracks" | "trackCount"> & { tracks: MusicTrack[] };
+    /** Which track was cued, so a return visit picks up where it stopped. */
+    trackId?: string;
+    index?: number;
+    /** The listener changed this queue; a reload must not reset it to the link. */
+    edited?: boolean;
+}
+
+export interface QueueOptions {
+    /** Index to start from; the first playable track when omitted. */
+    startIndex?: number;
+    /** Start the music now, or only cue it. */
+    autoplay?: boolean;
+    /** Turn shuffle on or off for this queue. */
+    shuffle?: boolean;
+}
+
+export interface CollectionMeta {
+    title: string;
+    origin: QueueOrigin;
+    owner?: string;
+    artworkUrl?: string;
+    description?: string;
+}
+
 /**
  * Client-only imperative layer. Adapters, timers and the playhead live here
  * so that nothing high-frequency ever enters Vue's reactivity graph.
@@ -45,6 +82,18 @@ interface PlayerRuntime {
     ticker: number | null;
     /** Stops a playlist of unplayable tracks from skipping forever. */
     consecutiveFailures: number;
+    /** Each adapter's last word on whether it can play, kept per provider. */
+    statuses: Map<MusicProviderId, ProviderStatus>;
+    /**
+     * Which queue entry the active adapter actually holds. A cued track is
+     * only shown, not loaded — pressing play on it has to load it first.
+     */
+    loaded: { index: number; trackId: string } | null;
+    /** Bumped per track started, so a play is written to history once. */
+    playToken: number;
+    recordedToken: number;
+    /** Bumped per queue started, so a slow load cannot replace a newer one. */
+    queueToken: number;
 }
 
 /** How many tracks in a row may fail before we stop and say so. */
@@ -112,6 +161,14 @@ export function useMusicPlayer() {
      */
     const draftSourceUrl = useState<string>("mp:draft-url", () => "");
 
+    /**
+     * Whether the queue still matches the link it came from. Once a track
+     * is added or removed it is the listener's own, and is kept as such.
+     */
+    const isQueueEdited = useState<boolean>("mp:queue-edited", () => false);
+
+    const library = useLibrary();
+
     /* ---------------------------------------------------------------- */
     /* Derived                                                           */
     /* ---------------------------------------------------------------- */
@@ -122,14 +179,21 @@ export function useMusicPlayer() {
         () => tracks.value[currentIndex.value] ?? null,
     );
 
+    /**
+     * The provider of what is on screen. A queue built in the app can mix
+     * providers, so this follows the track rather than the queue.
+     */
     const provider = computed<MusicProviderId | null>(
-        () => playlist.value?.provider ?? null,
+        () => currentTrack.value?.provider ?? playlist.value?.provider ?? null,
     );
 
     /** What the listener is dealing with right now — loaded or merely tried. */
     const activeProvider = computed<MusicProviderId | null>(
-        () => playlist.value?.provider ?? attemptedProvider.value,
+        () => provider.value ?? attemptedProvider.value,
     );
+
+    /** A queue made here — search, a saved playlist — rather than a link. */
+    const isLocalQueue = computed(() => Boolean(playlist.value?.origin));
 
     /** Playback order, honouring shuffle. */
     const order = computed<number[]>(() => {
@@ -190,13 +254,62 @@ export function useMusicPlayer() {
         }
     }
 
-    /** Only the pointer is stored — playlist contents are always refetched. */
-    function persistSource(source: PersistedSource | null): void {
-        writeJson(SOURCE_KEY, source);
+    /** Writes the queue in whichever form `StoredQueue` describes. */
+    function persistQueue(): void {
+        const value = playlist.value;
+        if (!value) {
+            writeJson(SOURCE_KEY, null);
+            return;
+        }
+
+        const cued = currentTrack.value;
+        const position = cued
+            ? { trackId: cued.id, index: currentIndex.value }
+            : {};
+
+        const link = !value.origin && !isQueueEdited.value ? parseMusicUrl(value.sourceUrl) : null;
+        if (link) {
+            writeJson(SOURCE_KEY, {
+                v: 2,
+                link: { provider: link.provider, kind: link.kind, id: link.id, url: link.url },
+                ...position,
+            } satisfies StoredQueue);
+            return;
+        }
+
+        if (value.tracks.length > MAX_STORED_QUEUE) {
+            // Too long to keep whole. A link can still be fetched again.
+            const fallback = parseMusicUrl(value.sourceUrl);
+            writeJson(
+                SOURCE_KEY,
+                fallback
+                    ? ({ v: 2, link: { ...fallback }, ...position } satisfies StoredQueue)
+                    : null,
+            );
+            return;
+        }
+
+        const { tracks, trackCount: _count, ...meta } = value;
+        writeJson(SOURCE_KEY, {
+            v: 2,
+            queue: {
+                ...meta,
+                tracks: tracks.flatMap((track) => snapshotTrack(track) ?? []),
+            },
+            ...position,
+            ...(isQueueEdited.value ? { edited: true } : {}),
+        } satisfies StoredQueue);
     }
 
-    function readStoredSource(): PersistedSource | null {
-        return readJson<PersistedSource>(SOURCE_KEY);
+    /** Reads either the current format or the bare pointer stored before it. */
+    function readStoredQueue(): StoredQueue | null {
+        const stored = readJson<StoredQueue | PersistedSource>(SOURCE_KEY);
+        if (!stored || typeof stored !== "object") return null;
+        if ("v" in stored && stored.v === 2) return stored;
+        if ("url" in stored && typeof stored.url === "string") {
+            return { v: 2, link: stored };
+        }
+        return null;
     }
 
 
@@ -243,9 +356,23 @@ export function useMusicPlayer() {
         const created = getProvider(id).createAdapter();
         runtime!.adapters.set(id, created);
 
+        /*
+         * A queue can hand over between providers mid-play. The adapter that
+         * was just paused keeps talking for a moment — a late PAUSE, a
+         * player torn down — and none of that may land on the track that
+         * replaced it.
+         */
+        const isActive = () => runtime?.active === created;
+
         void created.init({
             onPlayingChange(value) {
+                if (!isActive()) return;
                 isPlaying.value = value;
+                if (value && runtime && runtime.recordedToken !== runtime.playToken) {
+                    runtime.recordedToken = runtime.playToken;
+                    const track = currentTrack.value;
+                    if (track) library.recordPlay(track);
+                }
                 if (value) {
                     isTrackLoading.value = false;
                     playbackError.value = null;
@@ -256,21 +383,23 @@ export function useMusicPlayer() {
                 }
             },
             onLoadingChange(value) {
-                isTrackLoading.value = value;
+                if (isActive()) isTrackLoading.value = value;
             },
             onDurationChange(value) {
-                durationMs.value = value;
+                if (isActive()) durationMs.value = value;
             },
             onStatusChange(status) {
-                if (runtime?.active === created) providerStatus.value = status;
+                runtime?.statuses.set(id, status);
+                if (isActive()) providerStatus.value = status;
             },
             onPositionSync(value) {
-                positionMs.value = value;
+                if (isActive()) positionMs.value = value;
             },
             onEnded() {
-                handleTrackEnded();
+                if (isActive()) handleTrackEnded();
             },
             onError(error) {
+                if (!isActive()) return;
                 isTrackLoading.value = false;
                 playbackError.value = error;
                 if (error.recoverable) handleRecoverableFailure(error);
@@ -288,6 +417,11 @@ export function useMusicPlayer() {
             active: null,
             ticker: null,
             consecutiveFailures: 0,
+            statuses: new Map(),
+            loaded: null,
+            playToken: 0,
+            recordedToken: 0,
+            queueToken: 0,
         };
 
         if (!wired) {
@@ -358,7 +492,7 @@ export function useMusicPlayer() {
         const track = currentTrack.value;
         if (track) {
             track.playable = false;
-            track.unavailableReason = "Unavailable here";
+            track.unavailableReason = SESSION_FAILURE;
         }
 
         if (!runtime) return;
@@ -407,16 +541,32 @@ export function useMusicPlayer() {
 
         if (changed) trackChangeTick.value++;
         prefetchNeighbourArtwork();
+        persistQueue();
+
+        const adapter = adapterFor(track.provider);
 
         if (!autoplay) {
             // A provider with something to show before playback — YouTube's
             // poster frame — shows it now. The rest have nothing to do.
-            adapterFor(track.provider).cue?.(track);
+            adapter.cue?.(track);
             return;
         }
 
-        const adapter = adapterFor(track.provider);
+        // Handing over to another provider: silence the one that was playing
+        // first. It is made inactive before it is paused, so its PAUSE is
+        // not mistaken for the new track stopping.
+        const outgoing = active.active;
+        if (outgoing && outgoing !== adapter) {
+            active.active = adapter;
+            stopTicker();
+            isPlaying.value = false;
+            providerStatus.value = active.statuses.get(track.provider) ?? { kind: "idle" };
+            void outgoing.pause().catch(() => undefined);
+        }
+
         active.active = adapter;
+        active.loaded = { index, trackId: track.id };
+        active.playToken++;
         adapter.setVolume(effectiveVolume());
         await adapter.load(track);
     }
@@ -432,8 +582,15 @@ export function useMusicPlayer() {
             return;
         }
 
-        if (!active.active && currentTrack.value) {
-            // State was restored without a loaded source — load it now.
+        const track = currentTrack.value;
+        const holdsTrack =
+            active.active?.provider === track?.provider &&
+            active.loaded?.index === currentIndex.value &&
+            active.loaded?.trackId === track?.id;
+
+        if (track && !holdsTrack) {
+            // Only cued — restored from a previous visit, or shown before the
+            // listener pressed play. Nothing is loaded yet, so load it.
             await selectTrack(currentIndex.value);
             return;
         }
@@ -527,110 +684,274 @@ export function useMusicPlayer() {
     /* Playlist loading                                                  */
     /* ---------------------------------------------------------------- */
 
-    function toLoadError(error: unknown, rawUrl: string): PlayerError {
-        if (error && typeof error === "object" && "code" in error && "message" in error) {
-            return error as PlayerError;
-        }
-
-        console.error("[player] playlist load failed", error);
-        const label = guessProviderLabel(rawUrl);
-
-        return {
-            code: "network",
-            message: label
-                ? `Couldn't load that ${label} playlist.`
-                : "Couldn't load that playlist.",
-            action: "retry",
-        };
+    /** First playable index in playback order, from `preferred` if it plays. */
+    function firstPlayable(preferred?: number): number | undefined {
+        if (preferred !== undefined && tracks.value[preferred]?.playable) return preferred;
+        return order.value.find((index) => tracks.value[index]?.playable);
     }
 
-    async function loadPlaylistUrl(rawUrl: string): Promise<boolean> {
+    /**
+     * Makes `queue` the queue. Every way of starting music — a pasted link,
+     * a search result, a saved playlist — ends here.
+     */
+    async function startQueue(queue: MusicPlaylist, options: QueueOptions = {}): Promise<boolean> {
         const active = ensureRuntime();
         if (!active) return false;
 
-        active.consecutiveFailures = 0;
-
-        const parsed = parseMusicUrl(rawUrl);
-        if (!parsed) {
-            const label = guessProviderLabel(rawUrl);
-            // A link from a provider we do support is the wrong *kind* of
-            // link, not an unsupported service — saying "isn't supported"
-            // there sends the listener off to find another app.
-            const supported =
-                label === "Spotify" || label === "SoundCloud" || label === "YouTube";
-
-            loadError.value = {
-                code: label && !supported ? "unsupported-provider" : "invalid-url",
-                message:
-                    explainUnsupportedUrl(rawUrl) ??
-                    (label && !supported
-                        ? `${label} isn't supported yet — paste a Spotify, SoundCloud or YouTube playlist link.`
-                        : label
-                          ? `That doesn't look like a ${label} playlist link.`
-                          : "That doesn't look like a Spotify, SoundCloud or YouTube playlist link."),
-            };
+        if (!queue.tracks.length) {
+            loadError.value = { code: "empty-playlist", message: "There's nothing in there to play." };
             return false;
         }
 
-        attemptedProvider.value = parsed.provider;
+        const token = ++active.queueToken;
+        active.consecutiveFailures = 0;
         loadError.value = null;
         playbackError.value = null;
+
+        await teardownPlayback();
+        if (token !== active.queueToken) return false;
+
+        playlist.value = queue;
+        isQueueEdited.value = false;
+        currentIndex.value = -1;
+        positionMs.value = 0;
+        durationMs.value = 0;
+        active.loaded = null;
+
+        if (options.shuffle !== undefined && options.shuffle !== isShuffleEnabled.value) {
+            isShuffleEnabled.value = options.shuffle;
+            persistPrefs();
+        }
+
+        const preferred =
+            options.startIndex !== undefined && queue.tracks[options.startIndex]?.playable
+                ? options.startIndex
+                : -1;
+        shuffleOrder.value = isShuffleEnabled.value ? buildShuffleOrder(preferred) : [];
+
+        // Each provider in the queue gets ready ahead of its first track.
+        const providers = [...new Set(queue.tracks.map((track) => track.provider))];
+        await Promise.all(
+            providers.map((id) => adapterFor(id).prepare(queue).catch(() => undefined)),
+        );
+        if (token !== active.queueToken) return false;
+
+        const first = firstPlayable(preferred === -1 ? undefined : preferred);
+        if (first === undefined) {
+            persistQueue();
+            playbackError.value = {
+                code: "playback",
+                message: "None of these tracks can be played here.",
+            };
+            return true;
+        }
+
+        const adapter = adapterFor(queue.tracks[first]!.provider);
+        active.active = adapter;
+        providerStatus.value = active.statuses.get(adapter.provider) ?? { kind: "idle" };
+        adapter.setVolume(effectiveVolume());
+
+        // Without autoplay the first track is only cued: the artwork, palette
+        // and smoke settle before anyone presses play.
+        await selectTrack(first, { autoplay: options.autoplay ?? false });
+        return true;
+    }
+
+    /**
+     * Opens a pasted link: a playlist, an album, a single track or an
+     * artist, from any supported provider.
+     */
+    async function loadPlaylistUrl(
+        rawUrl: string,
+        options: QueueOptions & { startTrackId?: string } = {},
+    ): Promise<boolean> {
+        if (!ensureRuntime()) return false;
+
+        loadError.value = null;
         isPlaylistLoading.value = true;
 
         try {
-            const definition = getProvider(parsed.provider);
-            const loaded = await definition.fetchPlaylist(parsed);
+            const resolved = await resolveLink(rawUrl);
+            if (resolved.error) {
+                loadError.value = resolved.error;
+                return false;
+            }
+            const { parsed } = resolved;
+            const target = parsed.url;
+
+            attemptedProvider.value = parsed.provider;
+            playbackError.value = null;
+
+            let loaded: MusicPlaylist;
+            try {
+                loaded = await getProvider(parsed.provider).fetchPlaylist(parsed);
+            } catch (error) {
+                const failure = toLoadError(error, target, describeKind(parsed.kind));
+                loadError.value = failure;
+
+                // They are about to be sent off to Spotify. Remember what they
+                // were opening so that coming back finishes the job rather
+                // than dropping them at an empty field.
+                if (failure.action === "connect-spotify") writePendingSource(parsed.url);
+                return false;
+            }
 
             if (!loaded.tracks.length) {
                 loadError.value = {
                     code: "empty-playlist",
-                    message: "That playlist is empty.",
+                    message: `That ${describeKind(parsed.kind)} is empty.`,
                 };
                 return false;
             }
 
-            await teardownPlayback();
-
-            playlist.value = loaded;
-            currentIndex.value = -1;
-            positionMs.value = 0;
-            durationMs.value = 0;
-            shuffleOrder.value = isShuffleEnabled.value ? buildShuffleOrder(-1) : [];
-
-            persistSource({
-                provider: parsed.provider,
-                kind: parsed.kind,
-                id: parsed.id,
-                url: parsed.url,
-            });
+            loaded.kind ??= parsed.kind;
+            loaded.sourceUrl = parsed.url;
             takePendingSource();
 
-            const adapter = adapterFor(parsed.provider);
-            active.active = adapter;
-            adapter.setVolume(effectiveVolume());
-            await adapter.prepare(loaded);
+            const startIndex =
+                options.startTrackId !== undefined
+                    ? loaded.tracks.findIndex((track) => track.id === options.startTrackId)
+                    : options.startIndex;
 
-            // Cue the first playable track without starting audio: the
-            // artwork, palette and smoke settle before anyone presses play.
-            const first = order.value.find((index) => loaded.tracks[index]?.playable);
-            if (first !== undefined) await selectTrack(first, { autoplay: false });
+            const started = await startQueue(loaded, {
+                ...options,
+                startIndex: startIndex !== undefined && startIndex >= 0 ? startIndex : undefined,
+            });
 
-            return true;
-        } catch (error) {
-            const failure = toLoadError(error, rawUrl);
-            loadError.value = failure;
-
-            // They are about to be sent off to Spotify. Remember what they
-            // were opening so that coming back finishes the job rather than
-            // dropping them at an empty field.
-            if (failure.action === "connect-spotify") {
-                writePendingSource(parsed.url);
+            if (started) {
+                library.rememberSource({
+                    url: parsed.url,
+                    provider: parsed.provider,
+                    kind: parsed.kind,
+                    title: loaded.title,
+                    owner: loaded.owner,
+                    artworkUrl: loaded.artworkUrl ?? loaded.tracks[0]?.artworkUrl,
+                    trackCount: loaded.tracks.length,
+                });
             }
-
-            return false;
+            return started;
         } finally {
             isPlaylistLoading.value = false;
         }
+    }
+
+    /**
+     * Plays tracks gathered in the app — a search, a saved playlist, the
+     * history — as one queue. Providers may be mixed freely.
+     */
+    async function playTracks(
+        list: MusicTrack[],
+        meta: CollectionMeta,
+        options: QueueOptions = {},
+    ): Promise<boolean> {
+        const copies = list.flatMap((track) => {
+            const copy = snapshotTrack(track);
+            return copy ? [copy] : [];
+        });
+        if (!copies.length) return false;
+
+        const queue: MusicPlaylist = {
+            id: `local:${meta.origin.type}:${Date.now().toString(36)}`,
+            provider: copies[0]!.provider,
+            title: meta.title,
+            description: meta.description,
+            owner: meta.owner,
+            artworkUrl: meta.artworkUrl ?? copies.find((track) => track.artworkUrl)?.artworkUrl,
+            externalUrl: "",
+            sourceUrl: "",
+            trackCount: copies.length,
+            tracks: copies,
+            origin: meta.origin,
+        };
+
+        return startQueue(queue, { autoplay: true, ...options });
+    }
+
+    /* ---------------------------------------------------------------- */
+    /* Queue editing                                                     */
+    /* ---------------------------------------------------------------- */
+
+    function replaceTracks(next: MusicTrack[]): void {
+        const value = playlist.value;
+        if (!value) return;
+        playlist.value = { ...value, tracks: next, trackCount: next.length };
+        isQueueEdited.value = true;
+    }
+
+    /**
+     * Inserts copies of `list` at `at`. In shuffle, "play next" means next
+     * in the shuffled order too, so they are placed right after the current
+     * track there as well; anything else goes to the end of it.
+     */
+    function insertIntoQueue(at: number, list: MusicTrack[], nextInShuffle: boolean): number {
+        const copies = list.flatMap((track) => {
+            const copy = snapshotTrack(track);
+            return copy ? [copy] : [];
+        });
+        if (!copies.length || !playlist.value) return 0;
+
+        const before = tracks.value;
+        const position = Math.max(0, Math.min(at, before.length));
+        replaceTracks([...before.slice(0, position), ...copies, ...before.slice(position)]);
+
+        const shift = (index: number) => (index >= position ? index + copies.length : index);
+        if (currentIndex.value >= 0) currentIndex.value = shift(currentIndex.value);
+        if (runtime?.loaded) runtime.loaded.index = shift(runtime.loaded.index);
+
+        if (isShuffleEnabled.value && shuffleOrder.value.length === before.length) {
+            const shifted = shuffleOrder.value.map(shift);
+            const added = copies.map((_, offset) => position + offset);
+            const after = shifted.indexOf(currentIndex.value);
+            shuffleOrder.value =
+                nextInShuffle && after !== -1
+                    ? [...shifted.slice(0, after + 1), ...added, ...shifted.slice(after + 1)]
+                    : [...shifted, ...added];
+        }
+
+        persistQueue();
+        prefetchNeighbourArtwork();
+        return copies.length;
+    }
+
+    /** Plays `list` straight after the current track. */
+    async function playNext(list: MusicTrack[]): Promise<number> {
+        if (!playlist.value) {
+            const started = await playTracks(list, { title: "Queue", origin: { type: "queue" } });
+            return started ? list.length : 0;
+        }
+        return insertIntoQueue(currentIndex.value + 1, list, true);
+    }
+
+    /** Adds `list` to the end of the queue. */
+    async function addToQueue(list: MusicTrack[]): Promise<number> {
+        if (!playlist.value) {
+            const started = await playTracks(
+                list,
+                { title: "Queue", origin: { type: "queue" } },
+                { autoplay: false },
+            );
+            return started ? list.length : 0;
+        }
+        return insertIntoQueue(tracks.value.length, list, false);
+    }
+
+    /** Takes a track out of the queue. The playing one stays where it is. */
+    function removeFromQueue(index: number): void {
+        if (index === currentIndex.value || !tracks.value[index]) return;
+
+        replaceTracks(tracks.value.filter((_, at) => at !== index));
+
+        const shift = (value: number) => (value > index ? value - 1 : value);
+        currentIndex.value = shift(currentIndex.value);
+        if (runtime?.loaded) runtime.loaded.index = shift(runtime.loaded.index);
+        if (shuffleOrder.value.length) {
+            shuffleOrder.value = shuffleOrder.value
+                .filter((value) => value !== index)
+                .map(shift);
+        }
+
+        persistQueue();
+        prefetchNeighbourArtwork();
     }
 
     async function teardownPlayback(): Promise<void> {
@@ -638,11 +959,13 @@ export function useMusicPlayer() {
         await runtime?.active?.pause().catch(() => undefined);
         isPlaying.value = false;
         isTrackLoading.value = false;
+        if (runtime) runtime.loaded = null;
     }
 
-    /** Re-loads the playlist saved in the previous session, if there is one. */
+    /** Re-opens the queue from the previous visit, if there is one. */
     async function restoreLastSource(): Promise<void> {
         if (!ensureRuntime() || playlist.value) return;
+        library.ensureLoaded();
 
         /*
          * A load that was interrupted by "connect your account first" comes
@@ -663,17 +986,55 @@ export function useMusicPlayer() {
             return;
         }
 
-        const stored = readStoredSource();
-        if (!stored?.url) return;
+        const stored = readStoredQueue();
+        if (!stored) return;
 
-        await loadPlaylistUrl(stored.url);
+        if (stored.queue?.tracks?.length) {
+            const queue = stored.queue;
+            const origin = queue.origin;
+
+            // A saved playlist may have changed since; play it as it is now.
+            const saved =
+                origin?.type === "library" ? library.getPlaylist(origin.playlistId) : undefined;
+            const list = saved ? saved.tracks : queue.tracks;
+
+            const restored = list.flatMap((track) => {
+                const copy = snapshotTrack(track);
+                return copy ? [copy] : [];
+            });
+            const at = restored.findIndex((track) => track.id === stored.trackId);
+
+            await startQueue(
+                {
+                    ...queue,
+                    title: saved?.title ?? queue.title,
+                    tracks: restored,
+                    trackCount: restored.length,
+                },
+                { autoplay: false, startIndex: at >= 0 ? at : undefined },
+            );
+            // startQueue starts clean; an edited link queue must stay edited,
+            // or the next save would shrink it back to the bare link.
+            if (stored.edited && playlist.value) {
+                isQueueEdited.value = true;
+                persistQueue();
+            }
+            loadError.value = null;
+            return;
+        }
+
+        if (!stored.link?.url) return;
+
+        await loadPlaylistUrl(stored.link.url, { startTrackId: stored.trackId });
         // A failed restore should not greet the listener with an error.
         loadError.value = null;
     }
 
     async function clearPlaylist(): Promise<void> {
+        if (runtime) runtime.queueToken++;
         await teardownPlayback();
         playlist.value = null;
+        isQueueEdited.value = false;
         currentIndex.value = -1;
         positionMs.value = 0;
         durationMs.value = 0;
@@ -681,7 +1042,7 @@ export function useMusicPlayer() {
         loadError.value = null;
         playbackError.value = null;
         providerStatus.value = { kind: "idle" };
-        persistSource(null);
+        writeJson(SOURCE_KEY, null);
     }
 
     /* ---------------------------------------------------------------- */
@@ -750,6 +1111,8 @@ export function useMusicPlayer() {
         currentIndex,
         provider,
         activeProvider,
+        isLocalQueue,
+        isQueueEdited,
         isPlaying,
         isTrackLoading,
         isPlaylistLoading,
@@ -767,6 +1130,10 @@ export function useMusicPlayer() {
 
         // actions
         loadPlaylistUrl,
+        playTracks,
+        playNext,
+        addToQueue,
+        removeFromQueue,
         restoreLastSource,
         clearPlaylist,
         selectTrack,

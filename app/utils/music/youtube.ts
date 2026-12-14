@@ -14,7 +14,13 @@
  * Playlist contents come from the Data API on the server; see
  * `server/api/music/youtube/playlist.get.ts` for why the player cannot.
  */
-import type { MusicPlaylist, MusicTrack, ParsedMusicUrl } from "#shared/types/music";
+import type {
+    MusicPlaylist,
+    MusicSearchPage,
+    MusicSearchType,
+    MusicTrack,
+    ParsedMusicUrl,
+} from "#shared/types/music";
 import type { PlaybackAdapter, PlaybackAdapterEvents, PlayerError } from "~/types/player";
 import { currentMarket } from "~/utils/music/market";
 
@@ -266,25 +272,44 @@ export function detachYouTubeHost(element: HTMLElement): void {
 /* Metadata                                                            */
 /* ------------------------------------------------------------------ */
 
-function toPlayerError(error: unknown): PlayerError {
-    const code = (error as { data?: { data?: { code?: string } } })?.data?.data?.code;
+function errorCode(error: unknown): string | undefined {
+    return (error as { data?: { data?: { code?: string } } })?.data?.data?.code;
+}
 
-    switch (code) {
+const KIND_NOUN: Record<ParsedMusicUrl["kind"], string> = {
+    playlist: "playlist",
+    album: "album",
+    track: "video",
+    artist: "channel",
+};
+
+function toPlayerError(error: unknown, kind: ParsedMusicUrl["kind"] = "playlist"): PlayerError {
+    const noun = KIND_NOUN[kind];
+
+    switch (errorCode(error)) {
         case "invalid-url":
             return {
                 code: "invalid-url",
-                message: "That doesn't look like a YouTube playlist link.",
+                message: `That doesn't look like a YouTube ${noun} link.`,
             };
         case "not-found":
             return {
                 code: "not-found",
-                message: "That YouTube playlist doesn't exist, or it's private.",
+                message:
+                    kind === "artist"
+                        ? "Couldn't find that YouTube channel."
+                        : `That YouTube ${noun} doesn't exist, or it's private.`,
+            };
+        case "empty":
+            return {
+                code: "empty-playlist",
+                message: "That channel has no uploads that can play here.",
             };
         case "not-configured":
             return {
                 code: "not-configured",
                 message:
-                    "YouTube playlist loading needs a YouTube Data API key. Add NUXT_YOUTUBE_API_KEY to .env and restart the app.",
+                    "YouTube needs a YouTube Data API key. Add NUXT_YOUTUBE_API_KEY to .env and restart the app.",
             };
         case "misconfigured":
             return {
@@ -295,8 +320,11 @@ function toPlayerError(error: unknown): PlayerError {
         case "quota":
             return {
                 code: "network",
-                message: "YouTube's daily limit for this app is used up. Try again tomorrow.",
+                message:
+                    "YouTube's daily limit for this app is used up. It resets at midnight Pacific time — SoundCloud links still work meanwhile.",
             };
+        case "invalid-query":
+            return { code: "invalid-url", message: "Type something to search for." };
         default:
             return {
                 code: "network",
@@ -306,30 +334,57 @@ function toPlayerError(error: unknown): PlayerError {
     }
 }
 
+const ENDPOINT: Record<ParsedMusicUrl["kind"], string> = {
+    playlist: "/api/music/youtube/playlist",
+    album: "/api/music/youtube/playlist",
+    track: "/api/music/youtube/video",
+    artist: "/api/music/youtube/channel",
+};
+
 export async function fetchYouTubePlaylist(
     parsed: ParsedMusicUrl,
 ): Promise<MusicPlaylist> {
     let playlist: MusicPlaylist;
 
     try {
-        playlist = await $fetch<MusicPlaylist>("/api/music/youtube/playlist", {
+        playlist = await $fetch<MusicPlaylist>(ENDPOINT[parsed.kind], {
             query: { id: parsed.id, market: currentMarket() },
         });
     } catch (error) {
-        throw toPlayerError(error);
+        throw toPlayerError(error, parsed.kind);
     }
 
     // A list of nothing but refusals is worse than an error: it looks like
     // it should work, and nothing happens when play is pressed.
     if (playlist.tracks.length && !playlist.tracks.some((track) => track.playable)) {
+        const only = playlist.tracks.length === 1 ? playlist.tracks[0] : null;
         throw <PlayerError>{
             code: "empty-playlist",
-            message:
-                "None of these videos can be played here — their uploaders block embedding, or they're not available in your region.",
+            message: only
+                ? `That video can't play here: ${only.unavailableReason?.toLowerCase() ?? "it's unavailable"}.`
+                : "None of these videos can be played here — their uploaders block embedding, or they're not available in your region.",
         };
     }
 
     return playlist;
+}
+
+/**
+ * One page of search results. Searching costs a hundredth of the app's
+ * daily YouTube allowance, so callers search on submit, never as-you-type.
+ */
+export async function searchYouTube(
+    query: string,
+    type: MusicSearchType,
+    pageToken?: string,
+): Promise<MusicSearchPage> {
+    try {
+        return await $fetch<MusicSearchPage>("/api/music/youtube/search", {
+            query: { q: query, type, pageToken, market: currentMarket() },
+        });
+    } catch (error) {
+        throw toPlayerError(error);
+    }
 }
 
 /* ------------------------------------------------------------------ */

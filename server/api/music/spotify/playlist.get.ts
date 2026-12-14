@@ -1,9 +1,12 @@
 import type { MusicPlaylist, MusicTrack } from "#shared/types/music";
 import {
     normalizeSpotifyAlbum,
+    normalizeSpotifyArtist,
     normalizeSpotifyPlaylist,
+    normalizeSpotifySingle,
     normalizeSpotifyTrack,
     type SpotifyAlbumObject,
+    type SpotifyArtistObject,
     type SpotifyPlaylistObject,
     type SpotifyTrackObject,
 } from "#shared/music/normalizeSpotify";
@@ -49,7 +52,10 @@ interface AlbumTracksPage {
 export default defineEventHandler(async (event): Promise<MusicPlaylist> => {
     const query = getQuery(event);
     const id = typeof query.id === "string" ? query.id : "";
-    const kind = query.kind === "album" ? "album" : "playlist";
+    const kind =
+        query.kind === "album" || query.kind === "track" || query.kind === "artist"
+            ? query.kind
+            : "playlist";
     const market = normalizeMarket(query.market);
 
     if (!/^[A-Za-z0-9]{22}$/.test(id)) {
@@ -78,6 +84,28 @@ export default defineEventHandler(async (event): Promise<MusicPlaylist> => {
     const marketParam = market ? { market } : {};
 
     try {
+        if (kind === "track") {
+            const track = await $fetch<SpotifyTrackObject>(`${SPOTIFY_API}/tracks/${id}`, {
+                headers: authorized,
+                query: marketParam,
+            });
+            return normalizeSpotifySingle(track);
+        }
+
+        if (kind === "artist") {
+            const [artist, top] = await Promise.all([
+                $fetch<SpotifyArtistObject>(`${SPOTIFY_API}/artists/${id}`, {
+                    headers: authorized,
+                }),
+                // `market` is required here, unlike everywhere else.
+                $fetch<{ tracks?: SpotifyTrackObject[] }>(
+                    `${SPOTIFY_API}/artists/${id}/top-tracks`,
+                    { headers: authorized, query: { market: market ?? "US" } },
+                ),
+            ]);
+            return normalizeSpotifyArtist(artist, top.tracks ?? []);
+        }
+
         if (kind === "album") {
             const album = await $fetch<SpotifyAlbumObject>(
                 `${SPOTIFY_API}/albums/${id}`,

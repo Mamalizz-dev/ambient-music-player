@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import type { MusicTrack } from "#shared/types/music";
 import { formatDuration } from "~/utils/format";
-import { MUSIC_PROVIDERS } from "~/utils/music/providers";
 
 const props = defineProps<{
     track: MusicTrack;
@@ -112,23 +111,19 @@ const actionLabel = computed(() => {
             {{ track.album ?? "" }}
         </p>
 
-        <!-- Duration, replaced by the provider link on hover -->
+        <!-- Duration, joined by the track's menu on hover -->
         <div class="relative z-10 flex items-center justify-end">
+            <!-- Phones have no hover: there the menu shows instead. -->
             <span
-                class="tabular text-[12.5px] text-white/40 transition-opacity group-hover:opacity-0"
+                class="tabular text-[12.5px] text-white/40 transition-opacity max-md:hidden md:group-hover:opacity-0 md:group-focus-within:opacity-0"
             >
                 {{ formatDuration(track.durationMs) }}
             </span>
-            <a
-                v-if="track.externalUrl"
-                :href="track.externalUrl"
-                target="_blank"
-                rel="noopener noreferrer"
-                class="absolute right-0 rounded p-1 text-white/45 opacity-0 transition-opacity group-hover:opacity-100 hover:text-white focus-visible:opacity-100"
-                :aria-label="`Open ${track.title} on ${MUSIC_PROVIDERS[track.provider].label}`"
-            >
-                <UIcon name="i-lucide-arrow-up-right" class="size-4" />
-            </a>
+            <MusicTrackMenu
+                :track="track"
+                :context="{ queueIndex: index }"
+                trigger-class="md:absolute md:right-0 md:opacity-0 md:group-hover:opacity-100 md:focus-visible:opacity-100 md:data-[state=open]:opacity-100"
+            />
         </div>
     </li>
 </template>
