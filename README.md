@@ -1,9 +1,11 @@
 # Ambient
 
-An immersive player for Spotify and SoundCloud playlists. Paste a playlist
-link and the room reacts to it: the artwork drives a colour palette, the
-palette drives a raymarched smoke field, and playback state drives how much
-that smoke moves.
+An immersive music player for SoundCloud, YouTube and Spotify. Search for a
+song, or paste a link — a playlist, an album, a single track or an artist —
+and the room reacts to it: the artwork drives a colour palette, the palette
+drives a raymarched smoke field, and playback state drives how much that
+smoke moves. Your own playlists, liked songs and listening history live in
+the app, so nothing needs pasting twice.
 
 Nuxt 4 · Vue 3 · TypeScript · TailwindCSS v4 · Nuxt UI · GSAP · Three.js · VueUse · Bun
 
@@ -16,8 +18,9 @@ bun install
 bun run dev
 ```
 
-SoundCloud works immediately — it needs no credentials. Spotify needs the
-configuration below.
+SoundCloud links work immediately — they need no credentials. Search and
+YouTube links need a YouTube API key, and Spotify needs its own
+configuration; both are below.
 
 ## Spotify configuration
 
@@ -55,10 +58,10 @@ token once they connect Spotify.
 
 ## YouTube configuration
 
-YouTube playlist links need a Google API key for the **YouTube Data API v3**.
-The YouTube IFrame Player API can play a known video, but it cannot reliably
-enumerate a playlist or identify videos that prohibit embedding. Playlist
-metadata is therefore fetched server-side.
+In-app search and YouTube links need a Google API key for the **YouTube
+Data API v3**. The YouTube IFrame Player API can play a known video, but it
+cannot search, enumerate a playlist or identify videos that prohibit
+embedding. All of that is therefore fetched server-side.
 
 1. Open the [Google Cloud Console](https://console.cloud.google.com/).
 2. Create or select a project and enable **YouTube Data API v3**.
@@ -72,6 +75,14 @@ metadata is therefore fetched server-side.
 
 Restart Nuxt after changing `.env`. This key is server-only and is never sent
 to the browser. YouTube playback itself does not require a listener account.
+
+**Quota.** A key gets 10,000 units a day. A search costs 100 of them; opening
+a video, playlist or channel costs one or a few. That is roughly a hundred
+searches a day, which is why search runs when you press Enter rather than as
+you type, and why the server keeps every answer for six hours — repeating a
+search, or paging back through one, costs nothing. When the quota runs out
+the app says so; it resets at midnight Pacific time, and SoundCloud links keep
+working meanwhile.
 
 ### Why the loopback IP matters
 
@@ -108,8 +119,14 @@ bun run preview    # serve the production build
 app/
   composables/
     useMusicPlayer.ts        central player state — the single source of truth
+    useLibrary.ts            playlists, liked songs, history — local, validated
+    useBrowse.ts             the search / library / history panel
+    useMusicSearch.ts        search results, cached per query and type
+    useTrackActions.ts       every song's menu: queue, playlists, like, artist
+    usePlaylistPrompt.ts     the name-a-playlist dialog
     useAmbientField.ts       Three.js renderer + spring integrator, one per page
     useAmbientEnvironment.ts track → palette → CSS variables → scene
+    useLiveAudio.ts          live listening: tab capture → analyser → scene
     useSpotifyAccount.ts     reactive mirror of the Spotify connection
     useScenePreference.ts    which background, persisted
     usePlayerView.ts         normal / cinema / zen
@@ -118,12 +135,15 @@ app/
   plugins/
     spotify-resume.client.ts restarts sign-in after an origin hop
   utils/music/
-    parseMusicUrl.ts         provider detection from a pasted URL
+    parseMusicUrl.ts         what a pasted link is: provider, kind, id
+    openLink.ts              short links, error wording, reading a link
     providers.ts             the provider registry
     spotify.ts               metadata + Web Playback SDK adapter
     spotifyAuth.ts           Authorization Code + PKCE
     pendingSource.ts         the link a sign-in interrupted
     soundcloud.ts            Widget API engine + adapter
+    waveform.ts              SoundCloud's published amplitude envelope
+    liveAudio.ts             beat, tone and loudness detection (pure)
     artworkPalette.ts        cached canvas colour extraction
   utils/ambient/
     device.ts                the graphics budget and its ladder
@@ -132,12 +152,17 @@ app/
   components/
     ambient/                 the scenes and the layered background
     music/                   hero, playlist, transport, source form, account
+    music/browse/            search, library, playlist detail, history
 server/api/music/
   spotify/playlist.get.ts    normalized metadata, secret stays here
+  youtube/search.get.ts      songs, playlists and artists
+  youtube/{video,playlist,channel}.get.ts
+  resolve.get.ts             follows short links, allowlisted hosts only
   artwork.get.ts             CORS read-through for palette sampling
 shared/
   types/music.ts             the normalized models
   music/normalizeSpotify.ts  the only place Spotify's JSON shape is known
+  music/normalizeYouTube.ts  the same for YouTube, plus title clean-up
 ```
 
 The UI never sees a provider's raw response, and never calls a provider
@@ -191,15 +216,104 @@ already-loud track reads as loud *everywhere*.
 This is metadata, not audio — nothing reads a stream. Spotify publishes no
 equivalent, so there the scene follows playback state instead.
 
+### Live listening
+
+No provider hands its audio to an embedding page — YouTube's player and
+SoundCloud's widget are both cross-origin iframes — so the envelope above is
+the most any provider offers, and YouTube offers nothing at all. Live
+listening closes that gap the only honest way the browser allows: the
+listener shares this tab, and the app analyses what the tab is already
+playing.
+
+Turn it on from the background menu (Chrome or Edge on a computer). Once on
+it belongs to the tab rather than to a provider, so it drives the scene for
+whatever plays, and it outranks the envelope: live analysis lands on the
+beat, while the envelope is a coarse summary of the track.
+
+What is and is not captured:
+
+- **audio only.** A screen share has to ask for video, so the picture track is
+  stopped the moment it arrives and never read;
+- **this tab only.** `preferCurrentTab` offers just this one; system audio and
+  other tabs are excluded;
+- **never a microphone, and nothing leaves the device.** The stream goes into
+  an `AnalyserNode` and nowhere else — nothing is recorded, stored or sent.
+  Stop it from the switch or from the browser's own sharing bar.
+
+The analysis (`utils/music/liveAudio.ts`) is pure, so it was tuned offline
+against rendered music with known beat times rather than by eye. It produces
+three signals at three time scales:
+
+- **Beats.** Third-octave filterbank → log spectral flux, compared against
+  the spectrum ~24ms earlier and its neighbouring bands (so vibrato and
+  glides are not mistaken for notes) → an adaptive threshold (mean + 2.4 ×
+  deviation over ~1s) → peak picking with a 115ms refractory period. Bass
+  bands weigh most and the top octaves least, so a busy hi-hat pattern does
+  not become continuous agitation. Onsets driven by a low end that matters
+  in the mix are tagged as kicks and get the full pulse.
+- **Tone.** Bass, mids and treble each against their own recent average,
+  −1 → 1. Zero-mean by construction, so it changes how the scene *moves*
+  without changing how it looks on average: bass swells the column, treble
+  churns it, mids lift it a shade. This is what keeps the scene alive between
+  beats.
+- **Loudness.** RMS against the 10th and 95th percentiles of a loudness
+  histogram that forgets over ~25s — the live counterpart of the envelope's
+  per-track floor and ceiling. Percentiles, not peak followers: a fade-in
+  once defined "quiet" as near-silence and made the rest of the song read as
+  loud. A weak prior means a quiet intro reads as quiet before anything
+  louder has been heard.
+
+Everything is normalised against the music, because the player's volume
+scales the captured signal. On the test material:
+
+| Material | Beat recall | Stray beats | Detection latency |
+| --- | --- | --- | --- |
+| House, 124 bpm | 99% of kicks | 3 in 64s | 31 ± 6 ms |
+| Same, at 8% volume | 99% | 0 | 31 ± 5 ms |
+| Hip-hop, syncopated | 100% of kicks and snares | 1 | 25 ± 5 ms |
+| Acoustic plucks | 100% | 0 | 27 ± 5 ms |
+
+A sustained pad produces no beats, and the plucks produce no false kicks.
+
+FFT size is the latency trade: 1024 is ~10ms quicker but starts triggering
+on sustained pads; 4096 is ~20ms slower for nothing. It is 2048.
+
+Beats and tone go from the analyser straight to the scene at display rate.
+Only loudness passes through the 20Hz loop, into the same followers the
+envelope uses.
+
+### Timing
+
+The scene used to take ~100ms to respond to a pulse at 60fps, and because
+its springs advanced once per rendered frame, 200ms at 30fps and 250ms at
+24fps — the rungs the quality ladder gives weaker devices. At 120bpm that is
+halfway to the next beat, which is what "not in time with the music" was.
+
+Two changes fixed it:
+
+- **The springs integrate at a fixed 60Hz**, advanced by real elapsed time,
+  so they behave identically on every rung.
+- **A beat is a hit with a near-instant attack** and a ~140ms release, rather
+  than a velocity kick a spring needed six steps to turn into motion. It peaks
+  within a frame — 17–42ms across all rungs — and its pinch is applied to the
+  column's width directly, so the part of a hit that must land on the beat
+  does.
+
+Because the envelope path's 120ms look-ahead was partly covering the old
+response lag, it is now 40ms; anything more would put SoundCloud's hits
+ahead of the sound.
+
 ### Backgrounds
 
-Three scenes, chosen from the sparkles control in the header (and on the
+Five scenes, chosen from the sparkles control in the header (and on the
 empty state, where the scene *is* the experience). The choice is remembered.
 
 | Scene | What it is |
 | --- | --- |
 | Smoke | The original raymarched column of haze. |
 | Neural | Filaments that thicken and sweep with the music. |
+| Orb | A ring of light that breathes, turns and ripples with the beat. |
+| Galaxy | A slow drift through a star field, deliberately untouched by the music. |
 | Typography | The artist's name cut out of the current cover. |
 
 Neural and Typography are ports of Inspira UI's `bg-neural` and `video-text`.
@@ -224,7 +338,77 @@ knowing:
   belongs to and nothing extra is streamed or decoded. Pass `videoSrc` to the
   component to use a video instead.
 
-Switching between the two shader scenes rebuilds a material and reuses the GL
+Orb is a port of Vue Bits' `Orb` by David Haz, used under its MIT + Commons
+Clause licence (the full notice is in `app/utils/ambient/shaders.ts`, next to
+the shader). The original is a standalone component with its own WebGL 2
+context, render loop, ResizeObserver and window-wide pointer listeners; here
+it is one more fragment shader in the shared renderer. The pointer did four
+things to it — woke it, leaned it, turned it and, on a click, pulsed it with
+an echo ring — and the music now does all four:
+
+- **Breath.** Loudness sets how large it sits; each beat swells it out and
+  lets it ease back, and with live listening the bass line moves it between
+  beats.
+- **Turn.** The colours chase round the rim and the highlight orbits the other
+  way, on the same clock that surges the smoke on every beat; each beat also
+  throws the colours forward through `surge`, the integral of the glide, so
+  the push is a curve rather than a jump.
+- **Lean and tilt.** The rim leans towards a direction that wanders on its
+  own, deeper on the beat, and the plane it is drawn on sways slowly.
+- **Echoes.** Each strong beat (a kick or a hard accent, at most one every
+  380 ms) leaves the rim as a ring of light. Up to three are in flight, so a
+  ripple is still travelling when the next one leaves.
+
+The beat reaches the ring through the **glide**, and getting there took two
+misses. On the swell alone, as Neural takes it, nothing visibly moved until
+~50 ms after a kick was confirmed and the zoom was largest at ~220 ms: it read
+as running behind the song. On the hit, barely softened, it landed on time but
+zoomed at up to 2% of its size a frame and snapped straight back. The glide is
+two stages — a 25 ms lowpass to take the one-frame edge off the hit, then a
+follower that rises over ~100 ms and lets go over ~400 ms. A first-order rise
+is already moving in its first frame, so on a test groove through the real
+detector, field and shaders the zoom starts 33 ms after the kick, as early as
+the sharp version, at a third of its speed and a fifth of its jolt. Light stays
+on the swell. Live tone reaches the scenes smoothed over ~120 ms, or every kick
+would also jolt the ring through the bass.
+
+The original's echo — full strength, on the rim, the moment it fires —
+stepped the whole frame's brightness by 5% in one frame, eight times what a
+beat does to the smoke. Here it is born just outside the rim, clear of its
+glow, fades in on an S-curve that leaves zero with zero slope, and is softer.
+
+Measured the same way: the orb's motion starts 33 ms after each kick and is
+near its peak by 50 ms; the beat stands out of its own motion 3.4× (the
+smoke's: 2.4×); its zoom moves at most 0.6% of its size a frame; and its
+frame-to-frame roughness on a beat is under two-thirds of the smoke's.
+
+Galaxy is a port of Vue Bits' `Galaxy`, by the same author and under the same
+licence (notice in the same file). It is the one scene the music does not
+move: no beat, loudness or tone reaches it. It runs on the field's plain clock
+(`clock`, a quarter speed for reduced motion), slower than the original — the
+flight towards the viewer, the turn and the twinkle at 0.4×, 0.2× and 0.5× its
+rates — and only the view's exposure (zen opens it up) changes its brightness.
+
+It is also the one scene that draws *things* rather than a full-screen pass.
+The original evaluates 36 stars at every pixel, so it first ran here inside
+the pixel budget like the other passes and was upscaled ~2.3× on a retina
+screen, which blurred every star; and it samples its stars rather than
+drawing them, so a moving star brightened and dimmed as it crossed pixel
+centres and its flare rays broke into dots. Now each star is an instanced quad
+at the device's own resolution (up to 2×), computed with the original's maths
+per star, sized to where its light is still visible, with its peak softened to
+half a pixel and its rays widened to a pixel and dimmed to match. A scene can
+do this through `vertex`, `createGeometry` and `pixelRatio` on its definition;
+it is then drawn additively over the cleared base colour.
+
+Measured against the old pass: 0.41 sprite fragments per screen pixel on
+average, of ~25 operations each, where the pass ran ~4,000 per pixel — about
+25× less pixel work even at the 6× resolution. Frame-to-frame flicker is down
+by 40%, the share of light in crisp cores nearly doubled, and the music still
+changes none of its pixels. The ladder lowers its pixel ratio (2 → 1) and
+drops the faintest stars on weaker rungs.
+
+Switching between the shader scenes rebuilds a material and reuses the GL
 context, so it costs no context creation and never has two contexts alive at
 once. Switching to or from Typography crossfades the components. Either way
 the swap happens while the canvas is invisible.
@@ -317,9 +501,40 @@ own grain.
 | `↑` `↓` | volume |
 | `N` / `P` | next / previous |
 | `M` | mute |
+| `/` or `⌘K` / `Ctrl K` | open search |
+| `Esc` | close the search panel |
 
 Shortcuts are suppressed while typing in an input, textarea or
 contenteditable.
+
+## Finding music
+
+**Search** (the magnifier, `/` or `⌘K`) looks for songs, playlists and
+artists on YouTube. Music videos are preferred, and titles are tidied —
+"Artist - Song (Official Video) [HD]" reads as *Song* by *Artist* — while
+labels that matter, such as "(Live)" or "(Remastered 2011)", are kept. Any
+search box also accepts a link, which opens it instead.
+
+**Links** — paste one anywhere a search goes:
+
+| | Accepted |
+| --- | --- |
+| SoundCloud | a track, a set or album, an artist profile (their latest tracks); `on.soundcloud.com` short links |
+| YouTube | a video, a playlist, a channel (`/@handle`, `/channel/…`, `/c/…`, `/user/…`) — its popular uploads, or its albums when it has no uploads; `youtu.be`, Shorts, mobile and YouTube Music links |
+| Spotify | a playlist, an album, a track, an artist; `spotify:` URIs and `spotify.link` short links |
+
+Apple Music, Deezer, Tidal and other services cannot be played here; the app
+names the service and suggests searching for the song instead.
+
+**Every song** has a menu: play next, add to the queue, add to a playlist
+(or a new one), like, play more by the artist (SoundCloud and YouTube), open
+it on its own site. Queues may mix
+providers — a SoundCloud set with a YouTube video added after it plays
+through as one.
+
+**Library** — playlists you make (rename, reorder by dragging, delete with
+undo), **Liked songs**, and links you opened recently. **History** lists
+what you played, grouped by day, and can be played back as a queue.
 
 ## Provider limitations
 
@@ -346,6 +561,11 @@ contenteditable.
 - Podcast episodes and local files in a playlist are skipped — the SDK cannot
   play them.
 - Playlists are read up to 500 tracks; the UI says so when it truncates.
+- **Artist links may be refused.** An artist has no playlist of its own, so
+  the app asks Spotify for their top tracks — an endpoint Spotify's
+  [February 2026 Development Mode changes](https://developer.spotify.com/documentation/web-api/tutorials/february-2026-migration-guide)
+  restrict. When Spotify says no, the app says why and suggests one of their
+  albums, or searching for them here.
 
 **SoundCloud**
 
@@ -358,13 +578,66 @@ contenteditable.
 - Monetized tracks are not streamable in every region. When a track is
   accepted but the playhead never moves, it is marked unavailable and skipped;
   after three in a row the player stops and says so.
-- Short `on.soundcloud.com` links cannot be resolved — paste the full URL.
+- Lists on a profile — likes, reposts, the albums or sets page — are not one
+  playlist, so they are refused with a hint: open one set, or paste the
+  profile itself for the artist's latest tracks.
 - The amplitude envelope that drives the reactive scene is SoundCloud-only.
 
-Neither integration downloads, proxies or extracts provider audio.
+**YouTube**
+
+- Search, video, playlist and channel reads all spend the key's daily quota —
+  see [YouTube configuration](#youtube-configuration).
+- Videos whose owners disallow embedding, and live streams that have not
+  started, are marked unavailable rather than failing on play.
+- A channel link plays its popular uploads. Auto-generated "- Topic" channels
+  have no uploads, so their albums are played instead; search leaves out
+  channels with nothing to play.
+- The video plays in the cover slot and must stay on screen and unobscured,
+  per YouTube's terms; nothing is drawn over it.
+- YouTube publishes no loudness data, so without live listening the scene
+  follows playback state. Its thumbnail still lights the room: drawn into a
+  32 × 18 canvas and stretched by the GPU, which is a blur without a
+  `filter: blur()` pass. It is skipped on the Typography scene, which is
+  already made of the artwork.
+
+**Live listening**
+
+- Chromium on desktop only. Firefox and Safari accept a tab share but return
+  no audio, so the control says so instead of offering a switch that cannot
+  work. Mobile browsers cannot share a tab at all.
+- If "Also share tab audio" is left off in the browser's prompt, the share
+  carries no sound; the app says so and stops. If a share goes silent while
+  music plays, it says that too.
+- Capture adds a little latency of its own — typically tens of milliseconds —
+  on top of the detector's. The scene is tuned to land just after the sound,
+  never ahead of it.
+
+For calibration, append `?visualizerDebug=1` to the URL under `bun run dev`.
+The panel shows the filterbank, the novelty curve against its threshold, each
+confirmed beat (tall = kick), loudness against its floor and ceiling, the
+three tone signals, and beats per minute over the last ten seconds — which on
+music should sit near the tempo or a simple multiple of it.
+
+No integration downloads, proxies or extracts provider audio. Live
+listening analyses only what this tab is already playing, locally, and only
+once the listener has shared it.
 
 ## Persistence
 
-`localStorage` holds volume, mute, shuffle and repeat, plus a pointer to the
-last playlist (`{ provider, kind, id, url }`) which is refetched on load.
-Playlist contents are never persisted.
+Everything stays in this browser's `localStorage`; there is no account and no
+server-side copy.
+
+- **Preferences** — volume, mute, shuffle, repeat.
+- **The queue** — an untouched link is kept as a pointer and fetched again on
+  load, so it is never stale. A queue you edited, or built in the app, is
+  kept as it is (up to 500 tracks), along with the song that was cued.
+- **Library** (`ambient:library`) — up to 200 playlists of 1,000 songs each,
+  and 2,000 liked songs.
+- **Activity** (`ambient:activity`) — the last 200 songs played, 20
+  searches and 20 opened links.
+
+Songs are stored as metadata only — title, artist, artwork URL, link — never
+audio. Everything read back is validated, so a damaged entry is dropped
+rather than breaking the app, and other open tabs stay in sync. Clearing site
+data erases the library: **Back up** in the Library saves it as a JSON file,
+and **Restore** merges one back in.
